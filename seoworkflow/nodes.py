@@ -2,7 +2,7 @@ import uuid
 from typing import Any, Dict, List, Optional
 
 from seoworkflow.state import BlogState, GraphContext
-from seoworkflow.adapters.deepseek import DeepSeekClient
+from seoworkflow.adapters.deepseek import get_client, DeepSeekClient
 from seoworkflow.utils.crawl import parse_page
 from seoworkflow.utils.serp import build_topic_pool
 
@@ -13,21 +13,67 @@ def n0_create_task(state: BlogState) -> BlogState:
 
 
 def n1_load_brand_profile(state: BlogState) -> BlogState:
-    brand = state.get("brand_profile") or {}
+    brand_in = state.get("brand_profile") or {}
+    product_name = state.get("product_name") or ""
+    main_keyword = state.get("main_keyword") or ""
+    b2_type = brand_in.get("audience", {}).get("type") or ("B2B" if product_name else "B2C")
+    statement = brand_in.get("statement") or (
+        f"{product_name or 'Brand'} 专注于{main_keyword or '专业领域'}，提供精准、可靠的解决方案，帮助用户以数据驱动的方式提升效率与决策质量。"
+    )
+    brand: Dict[str, Any] = {
+        "statement": statement,
+        "tone_of_voice": brand_in.get("tone_of_voice") or [
+            "Professional",
+            "Educational",
+            "Trustworthy",
+            "Clear & Concise",
+        ],
+        "style_guide": brand_in.get("style_guide") or {
+            "sentence_preference": "简短、主动语态、逻辑清晰",
+            "tone_preference": "理性中带温度，避免营销腔",
+            "word_style": "避免浮夸词汇，倾向数据与事实（例如 precision, reliability）",
+            "examples_valid": ["Accurate measurement for smarter decisions."],
+            "examples_invalid": ["The best product in the world for all your needs."],
+        },
+        "core_values": brand_in.get("core_values") or [
+            "Science & Accuracy",
+            "Sustainability & Efficiency",
+            "Reliability & Trust",
+            "Continuous Innovation",
+        ],
+        "audience": brand_in.get("audience") or {
+            "type": b2_type,
+            "personas": [
+                {"industry": "温室农业从业者", "role": "运营/技术负责人"},
+                # {"industry": "工厂自动化工程师", "role": "流程优化/质量控制"},
+                # {"industry": "高校研究员", "role": "环境与材料相关研究"},
+            ],
+            "decision_drivers": ["效率提升", "成本控制", "数据可靠性", "售后服务"] ,
+            "pain_points": ["缺乏精准检测", "维护成本高", "技术门槛高"],
+            "content_goals": ["寻找专业解决方案", "比较技术原理", "了解市场趋势"],
+        },
+        "content_output_pref": brand_in.get("content_output_pref") or {
+            "blog_style": "以用户痛点为中心，提供实用解决方案",
+            "title": "简洁清晰，自然嵌入关键词，传递价值承诺",
+            "rhythm": "结构明确，H2层次清晰，便于扫描阅读",
+            "visuals": "适度使用数据、图表、图片",
+            "ending": "自然型CTA，引导了解产品或应用案例",
+        },
+    }
     return {"brand_profile": brand, "logs": ["n1_品牌画像加载"]}
 
-
-def _client_from_context(context: Dict[str, Any] | None) -> DeepSeekClient:
-    ctx = context or {}
-    return DeepSeekClient(
-        api_key=ctx.get("deepseek_api_key"),
-        base_url=ctx.get("deepseek_base_url"),
-        model=ctx.get("deepseek_model"),
-    )
+def _get_client(runtime) -> DeepSeekClient:
+    try:
+        ctx = getattr(runtime, "context", None)
+        if ctx and isinstance(ctx, dict) and ctx.get("client"):
+            return ctx["client"]
+    except Exception:
+        pass
+    return get_client()
 
 
 def n2_parse_product_and_keywords(state: BlogState, runtime) -> BlogState:
-    client = _client_from_context(getattr(runtime, "context", None))
+    client = _get_client(runtime)
     target_url = state.get("target_url")
     main_keyword = state.get("main_keyword")
     product_name = state.get("product_name")
@@ -63,9 +109,9 @@ def n2_parse_product_and_keywords(state: BlogState, runtime) -> BlogState:
             "meta_description": None,
             "h1": None,
             "h2_list": [],
-            "summary": (gen or (f"{product_name or ''} {main_keyword or ''}".strip() or None)),
+            "summary": gen,
         }
-    return {"product_info": info, "logs": ["n2_产品关键词解析"]}
+    return {"product_info": info, "logs": [f"n2_产品关键词解析{gen or ''}"]}
 
 
 def n3_fetch_industry_competitor_topics(state: BlogState) -> BlogState:
@@ -77,7 +123,7 @@ def n3_fetch_industry_competitor_topics(state: BlogState) -> BlogState:
 
 
 def n4_generate_candidates(state: BlogState, runtime) -> BlogState:
-    client = _client_from_context(getattr(runtime, "context", None))
+    client = _get_client(runtime)
     prompt = (
         "你是一名资深SEO内容策略专家。结合品牌画像、产品信息与话题池，生成最多10个候选选题，输出JSON数组，每项包含title, summary, highlights, suggestions, primary_keyword, secondary_keywords, long_tail_keywords, product_links, intent, audience。"
     )
@@ -115,7 +161,7 @@ def n4_generate_candidates(state: BlogState, runtime) -> BlogState:
 
 
 def n5_score_topics(state: BlogState, runtime) -> BlogState:
-    client = _client_from_context(getattr(runtime, "context", None))
+    client = _get_client(runtime)
     items = state.get("candidate_topics", [])
     prompt = (
         "根据选题标准为每个选题打分，返回JSON数组，每项包含title、score_total、scores(relevance,intent_match,monetization,brand_fit,serp_difficulty)、recommend_rank。"
@@ -147,7 +193,7 @@ def n6_confirm_topic(state: BlogState) -> BlogState:
 
 
 def n7_generate_brief(state: BlogState, runtime) -> BlogState:
-    client = _client_from_context(getattr(runtime, "context", None))
+    client = _get_client(runtime)
     payload = {
         "final_topic": state.get("final_topic"),
         "main_keyword": state.get("main_keyword"),
@@ -182,7 +228,7 @@ def n7_generate_brief(state: BlogState, runtime) -> BlogState:
 
 
 def n8_generate_draft(state: BlogState, runtime) -> BlogState:
-    client = _client_from_context(getattr(runtime, "context", None))
+    client = _get_client(runtime)
     brief = state.get("brief", {})
     prompt = "根据Brief生成英文完整博客草稿，Markdown输出，段落清晰、句子简洁。"
     content = client.chat([
@@ -194,7 +240,7 @@ def n8_generate_draft(state: BlogState, runtime) -> BlogState:
 
 
 def n8b_bilingual_translate(state: BlogState, runtime) -> BlogState:
-    client = _client_from_context(getattr(runtime, "context", None))
+    client = _get_client(runtime)
     draft = state.get("draft_v1") or ""
     prompt = "将英文内容逐句翻译为中文，输出JSON数组，每项包含 en, zh，保持顺序一致。"
     content = client.chat([
@@ -215,7 +261,7 @@ def n8b_bilingual_translate(state: BlogState, runtime) -> BlogState:
 
 
 def n9_self_check_and_optimize(state: BlogState, runtime) -> BlogState:
-    client = _client_from_context(getattr(runtime, "context", None))
+    client = _get_client(runtime)
     draft = state.get("draft_v1") or ""
     prompt_check = "对照检验标准给出JSON自检报告，列出已满足与不足项。"
     report_text = client.chat([
@@ -262,7 +308,7 @@ def n9_self_check_and_optimize(state: BlogState, runtime) -> BlogState:
 
 
 def n9b_user_prompt_revision(state: BlogState, runtime) -> BlogState:
-    client = _client_from_context(getattr(runtime, "context", None))
+    client = _get_client(runtime)
     draft = state.get("draft_v2") or state.get("draft_v1") or ""
     prompt_user = state.get("user_revision_prompt")
     if not prompt_user:

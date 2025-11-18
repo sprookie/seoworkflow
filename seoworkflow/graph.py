@@ -21,7 +21,6 @@ from seoworkflow.nodes import (
 
 
 workflow = StateGraph(BlogState, context_schema=GraphContext)
-
 workflow.add_node("n0_博客任务创建", n0_create_task)
 workflow.add_node("n1_品牌画像加载", n1_load_brand_profile)
 workflow.add_node("n2_产品关键词解析", n2_parse_product_and_keywords)
@@ -58,7 +57,9 @@ graph = workflow.compile()
 
 
 def run_once(input_state: Dict[str, Any]) -> Dict[str, Any]:
+    from seoworkflow.adapters.deepseek import get_client
     ctx: GraphContext = {
+        "client": get_client(),
         "deepseek_api_key": None,
         "deepseek_base_url": None,
         "deepseek_model": None,

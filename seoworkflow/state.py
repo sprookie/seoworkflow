@@ -5,7 +5,7 @@ from operator import add
 
 class BlogState(TypedDict, total=False):
     task_id: str
-    client_id: str
+    client_id: Optional[str]
     target_url: Optional[str]
     main_keyword: Optional[str]
     country: Optional[str]
@@ -37,6 +37,7 @@ class BlogState(TypedDict, total=False):
 
 
 class GraphContext(TypedDict, total=False):
+    client: Any
     deepseek_api_key: Optional[str]
     deepseek_base_url: Optional[str]
     deepseek_model: Optional[str]
