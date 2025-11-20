@@ -1,7 +1,18 @@
 import uuid
 from typing import Any, Dict, List, Optional
 
-from seoworkflow.state import BlogState, GraphContext
+from seoworkflow.state import (
+    BlogState,
+    GraphContext,
+    CandidateListModel,
+    ProductInfoModel,
+    ScoreListModel,
+    FinalChoiceModel,
+    BriefModel,
+    DraftModel,
+    SelfCheckReportModel,
+    EvaluationModel,
+)
 from seoworkflow.adapters.deepseek import get_client, DeepSeekClient
 from seoworkflow.utils.crawl import parse_page
 from seoworkflow.utils.serp import build_topic_pool
@@ -80,18 +91,17 @@ def n2_parse_product_and_keywords(state: BlogState, runtime) -> BlogState:
     info: Dict[str, Any] = {}
     if target_url:
         parsed = parse_page(target_url)
-        summary_src = {
-            "title": parsed.get("page_title"),
-            "meta": parsed.get("meta_description"),
-            "h1": parsed.get("h1"),
-            "h2": parsed.get("h2_list"),
-        }
-        gen = client.chat([
-            {"role": "system", "content": "你是一名资深SEO内容策略专家，根据页面结构信息生成seo博客简短的页面文案摘要，50-100字。"},
-            {"role": "user", "content": str(summary_src)},
-        ])
-        parsed["summary"] = parsed.get("summary") or (gen or None)
-        info = parsed
+        structured = client.structured_chat([
+            {"role": "system", "content": "分析输入的页面结构字段并输出结构化结果：page_title, meta_description, h1, h2_list, summary, primary_keywords, secondary_keywords, long_tail_keywords。"},
+            {"role": "user", "content": str(parsed)},
+        ], ProductInfoModel)
+        info = (structured and structured.model_dump()) or parsed
+        if isinstance(info, dict) and (info.get("summary") is None):
+            gen2 = client.chat([
+                {"role": "system", "content": "根据页面结构信息生成简短摘要，50-100字。"},
+                {"role": "user", "content": str(parsed)},
+            ])
+            info["summary"] = gen2 or info.get("summary")
     else:
         payload = {
             "product_name": product_name,
@@ -100,18 +110,21 @@ def n2_parse_product_and_keywords(state: BlogState, runtime) -> BlogState:
             "highlights": state.get("product_highlights") or [],
             "countries": state.get("product_primary_countries") or [],
         }
-        gen = client.chat([
-            {"role": "system", "content": "你是一名资深SEO内容策略专家，结合品牌画像、产品信息根据输入生成一个seo博客简短的产品简介草稿，100-150字，突出应用与亮点。"},
+        structured = client.structured_chat([
+            {"role": "system", "content": "根据输入生成结构化产品信息：page_title, meta_description, h1, h2_list, summary, primary_keywords, secondary_keywords, long_tail_keywords。摘要100-150字，突出应用与亮点。"},
             {"role": "user", "content": str(payload)},
-        ])
-        info = {
+        ], ProductInfoModel)
+        info = (structured and structured.model_dump()) or {
             "page_title": None,
             "meta_description": None,
             "h1": None,
             "h2_list": [],
-            "summary": gen,
+            "summary": None,
+            "primary_keywords": [],
+            "secondary_keywords": [],
+            "long_tail_keywords": [],
         }
-    return {"product_info": info, "logs": [f"n2_产品关键词解析{gen or ''}"]}
+    return {"product_info": info, "logs": ["n2_产品关键词解析"]}
 
 
 def n3_fetch_industry_competitor_topics(state: BlogState) -> BlogState:
@@ -125,38 +138,55 @@ def n3_fetch_industry_competitor_topics(state: BlogState) -> BlogState:
 def n4_generate_candidates(state: BlogState, runtime) -> BlogState:
     client = _get_client(runtime)
     prompt = (
-        "你是一名资深SEO内容策略专家。结合品牌画像、产品信息与话题池，生成最多10个候选选题，输出JSON数组，每项包含title, summary, highlights, suggestions, primary_keyword, secondary_keywords, long_tail_keywords, product_links, intent, audience。"
+        "你是一名资深SEO内容策略专家。结合品牌画像、产品信息与话题池，生成最多2个候选选题，结构化输出items数组，每项包含title, summary, highlights, suggestions, primary_keyword, secondary_keywords, long_tail_keywords, product_links, intent, audience。"
     )
     brand = state.get("brand_profile", {})
     prod = state.get("product_info", {})
     topic_pool = state.get("topic_pool", {})
-    content = client.chat([
+    structured = client.structured_chat([
         {"role": "system", "content": prompt},
         {"role": "user", "content": str({"brand": brand, "product": prod, "topics": topic_pool})},
-    ])
-    candidates: List[Dict[str, Any]] = []
-    if content:
-        try:
-            import json
-            candidates = json.loads(content)
-        except Exception:
-            candidates = []
-    if not candidates:
-        candidates = [
-            {
-                "title": f"{(state.get('main_keyword') or '主题')}指南 {i+1}",
-                "summary": (prod.get("summary") if isinstance(prod, dict) else None),
-                "highlights": state.get("product_highlights") or [],
-                "suggestions": [],
-                "primary_keyword": state.get("main_keyword"),
-                "secondary_keywords": [],
-                "long_tail_keywords": [],
-                "product_links": [state.get("target_url")] if state.get("target_url") else [],
-                "intent": "信息",
-                "audience": "潜在客户",
-            }
-            for i in range(10)
-        ]
+    ], CandidateListModel)
+    candidates: List[Dict[str, Any]] = [i.model_dump() for i in (structured.items if structured else [])]
+    # if not candidates:
+    #     t = client.chat([
+    #         {"role": "system", "content": "只输出10行中文标题，每行一个，围绕输入的品牌与产品生成。"},
+    #         {"role": "user", "content": str({"brand": brand, "product": prod, "topics": topic_pool, "keyword": state.get("main_keyword")})},
+    #     ])
+    #     titles = [s.strip() for s in (t or "").splitlines() if s.strip()][:10]
+    #     if titles:
+    #         candidates = [
+    #             {
+    #                 "title": s,
+    #                 "summary": (prod.get("summary") if isinstance(prod, dict) else None),
+    #                 "highlights": state.get("product_highlights") or [],
+    #                 "suggestions": [],
+    #                 "primary_keyword": state.get("main_keyword"),
+    #                 "secondary_keywords": [],
+    #                 "long_tail_keywords": [],
+    #                 "product_links": [state.get("target_url")] if state.get("target_url") else [],
+    #                 "intent": "信息",
+    #                 "audience": "潜在客户",
+    #             }
+    #             for s in titles
+    #         ]
+    # if not candidates:
+    #     seed = state.get("main_keyword") or ((prod.get("summary") or "主题") if isinstance(prod, dict) else "主题")
+    #     candidates = [
+    #         {
+    #             "title": f"{seed}-{i+1}",
+    #             "summary": (prod.get("summary") if isinstance(prod, dict) else None),
+    #             "highlights": state.get("product_highlights") or [],
+    #             "suggestions": [],
+    #             "primary_keyword": state.get("main_keyword"),
+    #             "secondary_keywords": [],
+    #             "long_tail_keywords": [],
+    #             "product_links": [state.get("target_url")] if state.get("target_url") else [],
+    #             "intent": "信息",
+    #             "audience": "潜在客户",
+    #         }
+    #         for i in range(10)
+    #     ]
     return {"candidate_topics": candidates, "logs": ["n4_选题生成"]}
 
 
@@ -164,31 +194,75 @@ def n5_score_topics(state: BlogState, runtime) -> BlogState:
     client = _get_client(runtime)
     items = state.get("candidate_topics", [])
     prompt = (
-        "根据选题标准为每个选题打分，返回JSON数组，每项包含title、score_total、scores(relevance,intent_match,monetization,brand_fit,serp_difficulty)、recommend_rank。"
+        "对输入选题进行结构化评分，返回一个顶层对象，其中items为数组：每项包含title, score_total, relevance, intent_match, monetization, brand_fit, serp_difficulty, recommend_rank。"
     )
-    content = client.chat([
+    structured = client.structured_chat([
         {"role": "system", "content": prompt},
         {"role": "user", "content": str({"items": items})},
-    ])
-    scored: List[Dict[str, Any]] = []
-    if content:
+    ], ScoreListModel)
+    scored: List[Dict[str, Any]] = [i.model_dump() for i in (structured.items if structured else [])]
+    if not scored and items:
+        import json
+        text = client.chat([
+            {"role": "system", "content": "严格JSON输出，顶层对象包含items，items为数组，字段如前述。"},
+            {"role": "user", "content": str({"items": items})},
+        ])
         try:
-            import json
-            scored = json.loads(content)
+            data = json.loads(text) if text else {}
+            if isinstance(data, list):
+                data = {"items": data}
+            from seoworkflow.state import ScoredTopicModel
+            if isinstance(data, dict) and isinstance(data.get("items"), list):
+                parsed_items = []
+                for it in data["items"]:
+                    try:
+                        parsed_items.append(ScoredTopicModel.model_validate(it).model_dump())
+                    except Exception:
+                        pass
+                scored = parsed_items
         except Exception:
             scored = []
-    if not scored:
+    if not scored and items:
         scored = [
-            {"title": i.get("title"), "score_total": 80 - idx, "scores": {"relevance": 20, "intent": 20, "monetization": 20, "brand_fit": 20}, "recommend_rank": idx + 1}
+            {
+                "title": i.get("title"),
+                "score_total": 60.0,
+                "relevance": 60.0,
+                "intent_match": 60.0,
+                "monetization": 60.0,
+                "brand_fit": 60.0,
+                "serp_difficulty": 60.0,
+                "recommend_rank": idx + 1,
+            }
             for idx, i in enumerate(items[:10])
         ]
     return {"scored_topics": scored, "logs": ["n5_选题评估打分"]}
 
 
 def n6_confirm_topic(state: BlogState) -> BlogState:
+    client = get_client()
+    candidates = state.get("candidate_topics", [])
     scored = state.get("scored_topics", [])
-    final_item = sorted(scored, key=lambda x: -x.get("score_total", 0))[0] if scored else None
-    final_topic = final_item or {"title": (state.get("candidate_topics", [{}])[0].get("title") if state.get("candidate_topics") else ""), "main_keyword": state.get("main_keyword")}
+    prompt = "在候选选题与其评分基础上，选择一个最佳选题并给出理由，结构化输出item与reason。"
+    structured = client.structured_chat([
+        {"role": "system", "content": prompt},
+        {"role": "user", "content": str({"candidates": candidates, "scored": scored, "brand": state.get("brand_profile"), "product": state.get("product_info")})},
+    ], FinalChoiceModel)
+    if structured and structured.item:
+        final_topic = structured.item.model_dump()
+    else:
+        best = None
+        try:
+            best = sorted(scored, key=lambda x: -float(x.get("score_total", 0)))[0]
+        except Exception:
+            best = None
+        final_topic = None
+        if best:
+            title = best.get("title")
+            match = next((c for c in candidates if c.get("title") == title), None)
+            final_topic = match or {"title": title, "primary_keyword": state.get("main_keyword")}
+        else:
+            final_topic = candidates[0] if candidates else {"title": state.get("main_keyword") or "主题"}
     return {"final_topic": final_topic, "logs": ["n6_本次主题确认"]}
 
 
@@ -203,25 +277,19 @@ def n7_generate_brief(state: BlogState, runtime) -> BlogState:
         "product_highlights": state.get("product_highlights"),
         "product_primary_countries": state.get("product_primary_countries"),
     }
-    prompt = "生成SEO写作Brief，JSON包含goal, audience, outline(H1/H2/H3), word_count, keywords(primary,secondary,long_tail), cta, internal_links, external_links."
-    content = client.chat([
+    prompt = "生成SEO写作Brief，结构化输出：goal, audience, outline, word_count, keywords(primary,secondary,long_tail), cta, internal_links, external_links。"
+    structured = client.structured_chat([
         {"role": "system", "content": prompt},
         {"role": "user", "content": str(payload)},
-    ])
-    brief: Dict[str, Any] = {}
-    if content:
-        try:
-            import json
-            brief = json.loads(content)
-        except Exception:
-            brief = {}
+    ], BriefModel)
+    brief: Dict[str, Any] = (structured and structured.model_dump()) or {}
     if not brief:
         brief = {
             "goal": "提升关键词排名",
             "audience": "目标读者",
             "outline": ["引言", "主体H2", "结论"],
             "word_count": 1500,
-            "keywords": [state.get("main_keyword")],
+            "keywords": {"primary": [state.get("main_keyword")], "secondary": [], "long_tail": []},
             "cta": "联系我们",
         }
     return {"brief": brief, "logs": ["n7_SEO写作Brief生成"]}
@@ -230,73 +298,56 @@ def n7_generate_brief(state: BlogState, runtime) -> BlogState:
 def n8_generate_draft(state: BlogState, runtime) -> BlogState:
     client = _get_client(runtime)
     brief = state.get("brief", {})
-    prompt = "根据Brief生成英文完整博客草稿，Markdown输出，段落清晰、句子简洁。"
-    content = client.chat([
+    prompt = "根据Brief生成英文完整博客草稿，结构化输出content_md为Markdown文本，可选language。"
+    structured = client.structured_chat([
         {"role": "system", "content": prompt},
         {"role": "user", "content": str(brief)},
-    ])
-    return {"draft_v1": content or "# 草稿\n\n段落占位。", "logs": ["n8_AI博客初稿生成"]}
+    ], DraftModel)
+    content_md = (structured and structured.content_md) or None
+    return {"draft_en": content_md or "# Draft\n\nPlaceholder.", "logs": ["n8_AI博客初稿生成"]}
 
 
 
-def n8b_bilingual_translate(state: BlogState, runtime) -> BlogState:
+def n8b_generate_draft_zh(state: BlogState, runtime) -> BlogState:
     client = _get_client(runtime)
-    draft = state.get("draft_v1") or ""
-    prompt = "将英文内容逐句翻译为中文，输出JSON数组，每项包含 en, zh，保持顺序一致。"
-    content = client.chat([
+    brief = state.get("brief", {})
+    prompt = "根据Brief生成中文完整博客草稿，结构化输出content_md为Markdown文本。"
+    structured = client.structured_chat([
         {"role": "system", "content": prompt},
-        {"role": "user", "content": draft},
-    ])
-    pairs: List[Dict[str, str]] = []
-    if content:
-        try:
-            import json
-            pairs = json.loads(content)
-        except Exception:
-            pairs = []
-    if not pairs:
-        sents = [s.strip() for s in draft.split("\n") if s.strip()]
-        pairs = [{"en": s, "zh": s} for s in sents]
-    return {"bilingual_pairs": pairs, "logs": ["n8b_逐句中英翻译"]}
+        {"role": "user", "content": str(brief)},
+    ], DraftModel)
+    content_md = (structured and structured.content_md) or None
+    return {"draft_zh": content_md or "# 草稿\n\n占位内容。", "logs": ["n8b_中文草稿生成"]}
 
 
 def n9_self_check_and_optimize(state: BlogState, runtime) -> BlogState:
     client = _get_client(runtime)
-    draft = state.get("draft_v1") or ""
-    prompt_check = "对照检验标准给出JSON自检报告，列出已满足与不足项。"
-    report_text = client.chat([
+    lang_pref = (state.get("language") or "").lower()
+    use_zh = "zh" in lang_pref
+    draft = (state.get("draft_zh") if use_zh else state.get("draft_en")) or ""
+    prompt_check = "对照检验标准给出结构化自检报告，列出已满足与不足项。"
+    report_struct = client.structured_chat([
         {"role": "system", "content": prompt_check},
         {"role": "user", "content": draft},
-    ])
-    report: Dict[str, Any] = {}
-    if report_text:
-        try:
-            import json
-            report = json.loads(report_text)
-        except Exception:
-            report = {"met": [], "miss": []}
-    prompt_fix = "根据未达标项优化草稿，返回Markdown。"
-    optimized = client.chat([
+    ], SelfCheckReportModel)
+    report: Dict[str, Any] = (report_struct and report_struct.model_dump()) or {"met": [], "miss": []}
+    prompt_fix = "根据未达标项优化草稿，结构化输出content_md为优化后的Markdown。"
+    optimized_struct = client.structured_chat([
         {"role": "system", "content": prompt_fix},
         {"role": "user", "content": str({"draft": draft, "report": report})},
-    ])
+    ], DraftModel)
+    optimized = (optimized_struct and optimized_struct.content_md) or draft
     score = None
     breakdown = {}
     suggest = []
-    try:
-        score_prompt = "为当前文章给出优化得分(0-100)与维度明细JSON：content_quality, keyword_optimization, structure_technical_seo, user_experience，并给出提升建议列表。"
-        score_text = client.chat([
-            {"role": "system", "content": score_prompt},
-            {"role": "user", "content": optimized or draft},
-        ])
-        if score_text:
-            import json
-            data = json.loads(score_text)
-            score = data.get("score")
-            breakdown = data.get("breakdown") or {}
-            suggest = data.get("suggestions") or []
-    except Exception:
-        pass
+    eval_struct = client.structured_chat([
+        {"role": "system", "content": "为当前文章给出优化得分与维度明细，并提供建议，结构化输出。"},
+        {"role": "user", "content": optimized},
+    ], EvaluationModel)
+    if eval_struct:
+        score = eval_struct.score
+        breakdown = eval_struct.breakdown.model_dump()
+        suggest = eval_struct.suggestions
     return {
         "draft_v2": optimized or draft,
         "self_check_report": report,
@@ -309,30 +360,20 @@ def n9_self_check_and_optimize(state: BlogState, runtime) -> BlogState:
 
 def n9b_user_prompt_revision(state: BlogState, runtime) -> BlogState:
     client = _get_client(runtime)
-    draft = state.get("draft_v2") or state.get("draft_v1") or ""
+    draft = state.get("draft_v2") or (state.get("draft_zh") or state.get("draft_en") or "")
     prompt_user = state.get("user_revision_prompt")
     if not prompt_user:
         return {"draft_v3": draft, "logs": ["n9b_用户提示二次修改"]}
-    fix_text = client.chat([
-        {"role": "system", "content": "根据用户提示对文章进行修改，返回Markdown。"},
+    fix_struct = client.structured_chat([
+        {"role": "system", "content": "根据用户提示对文章进行修改，结构化输出content_md为Markdown。"},
         {"role": "user", "content": str({"draft": draft, "prompt": prompt_user})},
-    ])
-    pairs = state.get("bilingual_pairs") or []
-    trans_text = client.chat([
-        {"role": "system", "content": "将英文内容逐句翻译为中文，输出JSON数组，每项包含 en, zh。"},
-        {"role": "user", "content": fix_text or draft},
-    ])
-    try:
-        import json
-        if trans_text:
-            pairs = json.loads(trans_text)
-    except Exception:
-        pass
-    return {"draft_v3": fix_text or draft, "bilingual_pairs": pairs, "logs": ["n9b_用户提示二次修改"]}
+    ], DraftModel)
+    fixed = (fix_struct and fix_struct.content_md) or draft
+    return {"draft_v3": fixed, "logs": ["n9b_用户提示二次修改"]}
 
 
 def n10_human_edit_and_confirm(state: BlogState) -> BlogState:
-    final_article = state.get("draft_v3") or state.get("draft_v2") or state.get("draft_v1")
+    final_article = state.get("draft_v3") or state.get("draft_v2") or state.get("draft_zh") or state.get("draft_en")
     return {"final_article": final_article, "logs": ["n10_人工编辑客户确认"]}
 
 
