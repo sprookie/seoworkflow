@@ -194,7 +194,7 @@ def n5_score_topics(state: BlogState, runtime) -> BlogState:
     client = _get_client(runtime)
     items = state.get("candidate_topics", [])
     prompt = (
-        "对输入选题进行结构化评分，返回一个顶层对象，其中items为数组：每项包含title, score_total, relevance, intent_match, monetization, brand_fit, serp_difficulty, recommend_rank。"
+        "你是一名资深SEO内容策略专家，对输入选题进行结构化评分，返回一个顶层对象，其中items为数组：每项包含title, score_total, relevance, intent_match, monetization, brand_fit, serp_difficulty, recommend_rank。"
     )
     structured = client.structured_chat([
         {"role": "system", "content": prompt},
@@ -236,14 +236,34 @@ def n5_score_topics(state: BlogState, runtime) -> BlogState:
             }
             for idx, i in enumerate(items[:10])
         ]
-    return {"scored_topics": scored, "logs": ["n5_选题评估打分"]}
+    candidates = items
+    final_prompt = "你是一名资深SEO内容策略专家，在候选选题与其评分基础上，选择一个最佳选题并给出理由，结构化输出item与reason。"
+    final_struct = client.structured_chat([
+        {"role": "system", "content": final_prompt},
+        {"role": "user", "content": str({"candidates": candidates, "scored": scored})},
+    ], FinalChoiceModel)
+    if final_struct and final_struct.item:
+        final_topic = final_struct.item.model_dump()
+    else:
+        best = None
+        try:
+            best = sorted(scored, key=lambda x: -float(x.get("score_total", 0)))[0]
+        except Exception:
+            best = None
+        if best:
+            title = best.get("title")
+            match = next((c for c in candidates if c.get("title") == title), None)
+            final_topic = match or {"title": title, "primary_keyword": state.get("main_keyword")}
+        else:
+            final_topic = candidates[0] if candidates else {"title": state.get("main_keyword") or "主题"}
+    return {"scored_topics": scored, "final_topic": final_topic, "logs": ["n5_选题评估打分与确认"]}
 
 
 def n6_confirm_topic(state: BlogState) -> BlogState:
     client = get_client()
     candidates = state.get("candidate_topics", [])
     scored = state.get("scored_topics", [])
-    prompt = "在候选选题与其评分基础上，选择一个最佳选题并给出理由，结构化输出item与reason。"
+    prompt = "你是一名资深SEO内容策略专家，在候选选题与其评分基础上，选择一个最佳选题并给出理由，结构化输出item与reason。"
     structured = client.structured_chat([
         {"role": "system", "content": prompt},
         {"role": "user", "content": str({"candidates": candidates, "scored": scored, "brand": state.get("brand_profile"), "product": state.get("product_info")})},
@@ -277,7 +297,7 @@ def n7_generate_brief(state: BlogState, runtime) -> BlogState:
         "product_highlights": state.get("product_highlights"),
         "product_primary_countries": state.get("product_primary_countries"),
     }
-    prompt = "生成SEO写作Brief，结构化输出：goal, audience, outline, word_count, keywords(primary,secondary,long_tail), cta, internal_links, external_links。"
+    prompt = "你是一名资深SEO内容策略专家，生成SEO写作Brief，结构化输出：goal, audience, outline, word_count, keywords(primary,secondary,long_tail), cta, internal_links, external_links。"
     structured = client.structured_chat([
         {"role": "system", "content": prompt},
         {"role": "user", "content": str(payload)},
@@ -298,7 +318,7 @@ def n7_generate_brief(state: BlogState, runtime) -> BlogState:
 def n8_generate_draft(state: BlogState, runtime) -> BlogState:
     client = _get_client(runtime)
     brief = state.get("brief", {})
-    prompt = "根据Brief生成英文完整博客草稿，结构化输出content_md为Markdown文本，可选language。"
+    prompt = "你是一名资深SEO内容策略专家，根据Brief生成英文完整博客草稿，结构化输出content_md为Markdown文本，可选language。"
     structured = client.structured_chat([
         {"role": "system", "content": prompt},
         {"role": "user", "content": str(brief)},
@@ -311,7 +331,7 @@ def n8_generate_draft(state: BlogState, runtime) -> BlogState:
 def n8b_generate_draft_zh(state: BlogState, runtime) -> BlogState:
     client = _get_client(runtime)
     brief = state.get("brief", {})
-    prompt = "根据Brief生成中文完整博客草稿，结构化输出content_md为Markdown文本。"
+    prompt = "你是一名资深SEO内容策略专家，根据Brief生成中文完整博客草稿，结构化输出content_md为Markdown文本。"
     structured = client.structured_chat([
         {"role": "system", "content": prompt},
         {"role": "user", "content": str(brief)},
@@ -325,13 +345,13 @@ def n9_self_check_and_optimize(state: BlogState, runtime) -> BlogState:
     lang_pref = (state.get("language") or "").lower()
     use_zh = "zh" in lang_pref
     draft = (state.get("draft_zh") if use_zh else state.get("draft_en")) or ""
-    prompt_check = "对照检验标准给出结构化自检报告，列出已满足与不足项。"
+    prompt_check = "你是一名资深SEO内容策略专家，对照检验标准给出结构化自检报告，列出已满足与不足项。"
     report_struct = client.structured_chat([
         {"role": "system", "content": prompt_check},
         {"role": "user", "content": draft},
     ], SelfCheckReportModel)
     report: Dict[str, Any] = (report_struct and report_struct.model_dump()) or {"met": [], "miss": []}
-    prompt_fix = "根据未达标项优化草稿，结构化输出content_md为优化后的Markdown。"
+    prompt_fix = "你是一名资深SEO内容策略专家，根据未达标项优化草稿，结构化输出content_md为优化后的Markdown。"
     optimized_struct = client.structured_chat([
         {"role": "system", "content": prompt_fix},
         {"role": "user", "content": str({"draft": draft, "report": report})},
@@ -341,7 +361,7 @@ def n9_self_check_and_optimize(state: BlogState, runtime) -> BlogState:
     breakdown = {}
     suggest = []
     eval_struct = client.structured_chat([
-        {"role": "system", "content": "为当前文章给出优化得分与维度明细，并提供建议，结构化输出。"},
+        {"role": "system", "content": "你是一名资深SEO内容策略专家，为当前文章给出优化得分与维度明细，并提供建议，结构化输出。"},
         {"role": "user", "content": optimized},
     ], EvaluationModel)
     if eval_struct:
@@ -365,7 +385,7 @@ def n9b_user_prompt_revision(state: BlogState, runtime) -> BlogState:
     if not prompt_user:
         return {"draft_v3": draft, "logs": ["n9b_用户提示二次修改"]}
     fix_struct = client.structured_chat([
-        {"role": "system", "content": "根据用户提示对文章进行修改，结构化输出content_md为Markdown。"},
+        {"role": "system", "content": "你是一名资深SEO内容策略专家，根据用户提示对文章进行修改，结构化输出content_md为Markdown。"},
         {"role": "user", "content": str({"draft": draft, "prompt": prompt_user})},
     ], DraftModel)
     fixed = (fix_struct and fix_struct.content_md) or draft
