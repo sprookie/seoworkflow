@@ -18,13 +18,23 @@ class BlogState(TypedDict, total=False):
     priority: Optional[str]
     brand_profile: Dict[str, Any]
     product_info: Dict[str, Any]
+    product_info_raw: Any
     topic_pool: Dict[str, Any]
     candidate_topics: List[Dict[str, Any]]
+    candidate_topics_raw: Any
     scored_topics: List[Dict[str, Any]]
+    scored_topics_raw: Any
     final_topic: Dict[str, Any]
+    final_topic_raw: Any
     brief: Dict[str, Any]
+    brief_raw: Any
     draft_v1: Any
+    draft_en: Any
+    draft_en_raw: Any
+    draft_zh: Any
+    draft_zh_raw: Any
     self_check_report: Dict[str, Any]
+    self_check_raw: Any
     draft_v2: Any
     draft_v3: Any
     final_article: Any
@@ -89,6 +99,12 @@ class ScoreListModel(BaseModel):
 class FinalChoiceModel(BaseModel):
     item: CandidateTopicModel = Field(description="最终选择的最佳选题")
     reason: str = Field(description="选择该选题的理由与依据")
+
+
+class ScoreAndChoiceModel(BaseModel):
+    items: List[ScoredTopicModel] = Field(description="打分后的选题列表")
+    final_topic: CandidateTopicModel = Field(description="最高分或综合最优的选题")
+    reason: str = Field(description="选择该选题的依据")
 
 
 class BriefKeywordsModel(BaseModel):
