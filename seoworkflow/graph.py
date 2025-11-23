@@ -9,10 +9,9 @@ from seoworkflow.nodes import (
     n3_fetch_industry_competitor_topics,
     n4_generate_candidates,
     n5_score_topics,
-    n6_confirm_topic,
     n7_generate_brief,
     n8_generate_draft,
-    n8b_bilingual_translate,
+    n8b_generate_draft_zh,
     n9_self_check_and_optimize,
     n9b_user_prompt_revision,
     n10_human_edit_and_confirm,
@@ -21,17 +20,15 @@ from seoworkflow.nodes import (
 
 
 workflow = StateGraph(BlogState, context_schema=GraphContext)
-
 workflow.add_node("n0_博客任务创建", n0_create_task)
 workflow.add_node("n1_品牌画像加载", n1_load_brand_profile)
 workflow.add_node("n2_产品关键词解析", n2_parse_product_and_keywords)
 workflow.add_node("n3_行业竞品话题抓取", n3_fetch_industry_competitor_topics)
 workflow.add_node("n4_选题生成", n4_generate_candidates)
 workflow.add_node("n5_选题评估打分", n5_score_topics)
-workflow.add_node("n6_本次主题确认", n6_confirm_topic)
 workflow.add_node("n7_SEO写作Brief生成", n7_generate_brief)
 workflow.add_node("n8_AI博客初稿生成", n8_generate_draft)
-workflow.add_node("n8b_逐句中英翻译", n8b_bilingual_translate)
+workflow.add_node("n8b_中文草稿生成", n8b_generate_draft_zh)
 workflow.add_node("n9_AI自检二次优化", n9_self_check_and_optimize)
 workflow.add_node("n9b_用户提示二次修改", n9b_user_prompt_revision)
 workflow.add_node("n10_人工编辑客户确认", n10_human_edit_and_confirm)
@@ -44,11 +41,11 @@ workflow.add_edge("n2_产品关键词解析", "n3_行业竞品话题抓取")
 workflow.add_edge("n1_品牌画像加载", "n4_选题生成")
 workflow.add_edge("n3_行业竞品话题抓取", "n4_选题生成")
 workflow.add_edge("n4_选题生成", "n5_选题评估打分")
-workflow.add_edge("n5_选题评估打分", "n6_本次主题确认")
-workflow.add_edge("n6_本次主题确认", "n7_SEO写作Brief生成")
+workflow.add_edge("n5_选题评估打分", "n7_SEO写作Brief生成")
 workflow.add_edge("n7_SEO写作Brief生成", "n8_AI博客初稿生成")
-workflow.add_edge("n8_AI博客初稿生成", "n8b_逐句中英翻译")
-workflow.add_edge("n8b_逐句中英翻译", "n9_AI自检二次优化")
+workflow.add_edge("n7_SEO写作Brief生成", "n8b_中文草稿生成")
+workflow.add_edge("n8_AI博客初稿生成", "n9_AI自检二次优化")
+workflow.add_edge("n8b_中文草稿生成", "n9_AI自检二次优化")
 workflow.add_edge("n9_AI自检二次优化", "n9b_用户提示二次修改")
 workflow.add_edge("n9b_用户提示二次修改", "n10_人工编辑客户确认")
 workflow.add_edge("n10_人工编辑客户确认", "n11_发布归档")
@@ -58,7 +55,9 @@ graph = workflow.compile()
 
 
 def run_once(input_state: Dict[str, Any]) -> Dict[str, Any]:
+    from seoworkflow.adapters.deepseek import get_client
     ctx: GraphContext = {
+        "client": get_client(),
         "deepseek_api_key": None,
         "deepseek_base_url": None,
         "deepseek_model": None,
