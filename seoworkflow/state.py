@@ -36,6 +36,7 @@ class BlogState(TypedDict, total=False):
     self_check_report: Dict[str, Any]
     self_check_raw: Any
     draft_v2: Any
+    draft_v2_raw: Any
     draft_v3: Any
     final_article: Any
     publish_info: Dict[str, Any]
@@ -43,6 +44,7 @@ class BlogState(TypedDict, total=False):
     evaluation_score: Optional[float]
     score_breakdown: Dict[str, Any]
     improvement_suggestions: List[str]
+    evaluation_raw: Any
     user_revision_prompt: Optional[str]
     logs: Annotated[List[str], add]
 
