@@ -54,19 +54,21 @@ workflow.add_edge("n11_发布归档", END)
 graph = workflow.compile()
 
 
-def run_once(input_state: Dict[str, Any]) -> Dict[str, Any]:
+async def run_once(input_state: Dict[str, Any]) -> Dict[str, Any]:
     from seoworkflow.adapters.deepseek import get_client
+    client = await get_client()
     ctx: GraphContext = {
-        "client": get_client(),
+        "client": client,
         "deepseek_api_key": None,
         "deepseek_base_url": None,
         "deepseek_model": None,
     }
-    return graph.invoke(input_state, context=ctx)
+    return await graph.ainvoke(input_state, context=ctx)
 
 
 if __name__ == "__main__":
-    result = run_once(
+    import asyncio
+    result = asyncio.run(run_once(
         {
             "client_id": "demo-client",
             "product_name": "DemoProduct",
@@ -75,7 +77,7 @@ if __name__ == "__main__":
             "language": "zh-CN",
             "priority": "普通",
         }
-    )
+    ))
     import json
     print(json.dumps({
         "task_id": result.get("task_id"),
