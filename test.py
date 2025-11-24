@@ -1,33 +1,55 @@
 import sys
 import os
 import asyncio
-from contextlib import contextmanager
+import shutil
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from langchain.agents import create_agent
-os.environ["DEEPSEEK_API_KEY"] = "sk-615da80ffcdb4f87994ee56fd4d15cd3"
-client = MultiServerMCPClient(  
-{  
-    "notionApi": {
-      "transport": "stdio",
-      "command": "npx",
-      "args": ["-y", "@notionhq/notion-mcp-server"],
-      "env": {
-        "NOTION_TOKEN": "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"
-      },
-    }
-}
-)
-tools = client.get_tools()
-print(tools)
-agent = create_agent(
-    "deepseek-chat",
-    tools
-)
 
-    
+def require_env(name: str) -> str:
+    v = os.environ.get(name)
+    if not v:
+        raise RuntimeError(f"缺少环境变量: {name}")
+    return v
 
-notion_response = asyncio.run(agent.ainvoke(
-    {"messages": [{"role": "user", "content": "请在我的 Notion 里创建一个名为'MCP测试'的页面，内容写'Hello from Python!'"}]})
+def ensure_npx() -> None:
+    if not shutil.which("npx"):
+        raise RuntimeError("未找到 npx，请安装 Node.js 并将其加入 PATH")
+
+async def main():
+    ensure_npx()
+    notion_token = require_env("NOTION_TOKEN")
+    deepseek_key = require_env("DEEPSEEK_API_KEY")
+
+    client = MultiServerMCPClient(
+        {
+            "notionApi": {
+                "transport": "stdio",
+                "command": "npx",
+                "args": ["-y", "@notionhq/notion-mcp-server"],
+                "env": {"NOTION_TOKEN": notion_token},
+            }
+        }
     )
-    
-print(notion_response)
+
+    try:
+        tools = await client.get_tools()
+    except Exception as e:
+        raise RuntimeError(f"MCP 工具加载失败: {e}")
+
+    agent = create_agent("deepseek-chat", tools)
+
+    notion_response = await agent.ainvoke(
+        {
+            "messages": [
+                {
+                    "role": "user",
+                    "content": "请在我的 Notion 里创建一个名为'MCP测试'的页面，内容写'Hello from Python!'",
+                }
+            ]
+        }
+    )
+
+    print("Agent response:", notion_response)
+
+if __name__ == "__main__":
+    asyncio.run(main())
