@@ -157,7 +157,7 @@ class DeepSeekClient:
             self._agent = create_agent(
                 model=self.llm,
                 tools=self._tools,
-                system_prompt="你是一个负责SEO与内容发布的多功能助手，需严格按照指令输出,注意只有在我提到使用工具时才调用工具。",
+                system_prompt="你是一个负责SEO与内容发布的多功能助手，需严格按照指令输出,注意只有在我提到使用工具时才调用工具同步内容到notion。",
             )
             return self._agent
 
