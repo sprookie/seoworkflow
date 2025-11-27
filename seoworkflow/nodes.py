@@ -21,6 +21,8 @@ from seoworkflow.state import (
 from seoworkflow.adapters.deepseek import get_client, DeepSeekClient
 from seoworkflow.utils.crawl import parse_page
 from seoworkflow.utils.serp import build_topic_pool
+from seoworkflow.config.brand import get_default_brand_profile
+from seoworkflow.config.criteria import get_scoring_criteria
 
 
 def _has_value(data: Any) -> bool:
@@ -31,60 +33,22 @@ def _has_value(data: Any) -> bool:
     return True
 
 
-def n0_create_task(state: BlogState) -> BlogState:
+async def n0_create_task(state: BlogState) -> BlogState:
     task_id = state.get("task_id") or str(uuid.uuid4())
     return {"task_id": task_id, "logs": ["n0_博客任务创建"]}
 
 
-def n1_load_brand_profile(state: BlogState) -> BlogState:
+async def n1_load_brand_profile(state: BlogState) -> BlogState:
     if _has_value(state.get("brand_profile")):
         return {"logs": ["n1_品牌画像加载"]}
-    brand_in = state.get("brand_profile") or {}
+    
+    brand_in = state.get("brand_profile")
     product_name = state.get("product_name") or ""
     main_keyword = state.get("main_keyword") or ""
-    b2_type = brand_in.get("audience", {}).get("type") or ("B2B" if product_name else "B2C")
-    statement = brand_in.get("statement") or (
-        f"{product_name or 'Brand'} 专注于{main_keyword or '专业领域'}，提供精准、可靠的解决方案，帮助用户以数据驱动的方式提升效率与决策质量。"
-    )
-    brand: Dict[str, Any] = {
-        "statement": statement,
-        "tone_of_voice": brand_in.get("tone_of_voice") or [
-            "Professional",
-            "Educational",
-            "Trustworthy",
-            "Clear & Concise",
-        ],
-        "style_guide": brand_in.get("style_guide") or {
-            "sentence_preference": "简短、主动语态、逻辑清晰",
-            "tone_preference": "理性中带温度，避免营销腔",
-            "word_style": "避免浮夸词汇，倾向数据与事实（例如 precision, reliability）",
-            "examples_valid": ["Accurate measurement for smarter decisions."],
-            "examples_invalid": ["The best product in the world for all your needs."],
-        },
-        "core_values": brand_in.get("core_values") or [
-            "Science & Accuracy",
-            "Sustainability & Efficiency",
-            "Reliability & Trust",
-            "Continuous Innovation",
-        ],
-        "audience": brand_in.get("audience") or {
-            "type": b2_type,
-            "personas": [
-                {"industry": "温室农业从业者", "role": "运营/技术负责人"},
-            ],
-            "decision_drivers": ["效率提升", "成本控制", "数据可靠性", "售后服务"] ,
-            "pain_points": ["缺乏精准检测", "维护成本高", "技术门槛高"],
-            "content_goals": ["寻找专业解决方案", "比较技术原理", "了解市场趋势"],
-        },
-        "content_output_pref": brand_in.get("content_output_pref") or {
-            "blog_style": "以用户痛点为中心，提供实用解决方案",
-            "title": "简洁清晰，自然嵌入关键词，传递价值承诺",
-            "rhythm": "结构明确，H2层次清晰，便于扫描阅读",
-            "visuals": "适度使用数据、图表、图片",
-            "ending": "自然型CTA，引导了解产品或应用案例",
-        },
-    }
+    
+    brand = get_default_brand_profile(product_name, main_keyword, brand_in)
     return {"brand_profile": brand, "logs": ["n1_品牌画像加载"]}
+
 
 async def _get_client(runtime) -> DeepSeekClient:
     try:
@@ -104,8 +68,9 @@ async def n2_parse_product_and_keywords(state: BlogState, runtime) -> BlogState:
     main_keyword = state.get("main_keyword")
     product_name = state.get("product_name")
     info: Dict[str, Any] = {}
+    
     if target_url:
-        parsed = parse_page(target_url)
+        parsed = await asyncio.to_thread(parse_page, target_url)
         both = await client.agent_structured(
             "分析输入的页面结构字段并输出结构化结果：page_title, meta_description, h1, h2_list, summary, primary_keywords, secondary_keywords, long_tail_keywords。键名必须严格一致，不要多余字段或说明，仅返回JSON。",
             parsed,
@@ -143,11 +108,12 @@ async def n2_parse_product_and_keywords(state: BlogState, runtime) -> BlogState:
     return {"product_info": info, "logs": ["n2_产品关键词解析"]}
 
 
-def n3_fetch_industry_competitor_topics(state: BlogState) -> BlogState:
+async def n3_fetch_industry_competitor_topics(state: BlogState) -> BlogState:
     keyword = state.get("main_keyword") or (state.get("product_info", {}).get("summary") or "")
     country = state.get("country") or ""
     language = state.get("language") or ""
-    topic_pool = build_topic_pool(keyword, country, language)
+    # Run blocking I/O in thread
+    topic_pool = await asyncio.to_thread(build_topic_pool, keyword, country, language)
     return {"topic_pool": topic_pool, "logs": ["n3_行业竞品话题抓取"]}
 
 
@@ -155,9 +121,22 @@ async def n4_generate_candidates(state: BlogState, runtime) -> BlogState:
     if _has_value(state.get("candidate_topics")):
         return {"logs": ["n4_选题生成"]}
     client = await _get_client(runtime)
-    prompt = (
-        "你是一名资深SEO内容策略专家。结合品牌画像、产品信息与话题池，生成最多2个SEO博客候选选题。顶层必须是对象，字段 items 为数组，且每项包含 title, summary, highlights, suggestions, primary_keyword, secondary_keywords, long_tail_keywords, product_links, intent, audience。键名必须严格一致，不要多余字段或说明，不得使用代码块。"
-    )
+    prompt = f"""你是一名拥有10年经验的SEO内容策略专家，擅长从产品应用领域出发制定内容选题。
+1、请先根据输入的应用领域，分析这些领域的典型用户群体、主要使用场景和潜在痛点。
+2️、为每个应用领域生成 10个 SEO 选题方向，要求：
+    1、标题长度控制在 60字符以内；
+    2、避免使用冒号（:）或破折号（—）；
+    3、优先采用问句形式 或 痛点触发句式；
+    4、标题需自然包含主关键词（不堆砌）；
+    5、可适度加入“why / how / what / are you / do you know”等触发词
+    6、与品牌产品逻辑强相关（能自然引向产品）
+    7、语气符合品牌定位（专业、专业化、专业化）
+
+3、输出格式：
+1）应用领域名称
+2）目标用户 & 痛点简述
+3）推荐选题表（含搜索意图 + 内容角度 + SEO价值）"""
+    
     brand = state.get("brand_profile", {})
     prod = state.get("product_info", {})
     prod_raw = state.get("product_info_raw")
@@ -183,12 +162,21 @@ async def n5_score_topics(state: BlogState, runtime) -> BlogState:
         return {"logs": ["n5_选题评估打分与确认"]}
     client = await _get_client(runtime)
     items = state.get("candidate_topics", [])
+    scoring_criteria = get_scoring_criteria()
+    
     prompt = (
-        "你是一名资深SEO内容策略专家，一次性对输入候选选题进行结构化评分并选择最高分的 final_topic。严格输出顶层对象：items 数组(每项包含 title, score_total, relevance, intent_match, monetization, brand_fit, serp_difficulty, recommend_rank)，以及 final_topic(必须来自 items 中的最高分项)。键名必须严格一致，不要多余字段或说明，不得使用代码块。"
+        "你是一名资深SEO内容策略专家，一次性对输入候选选题进行结构化评分并选择最高分的 final_topic。"
+        "请严格参考【评分标准 (Scoring Criteria)】和【品牌画像 (Brand Profile)】进行打分。"
+        "严格输出顶层对象：items 数组(每项包含 title, score_total, relevance, intent_match, monetization, brand_fit, serp_difficulty, recommend_rank)，以及 final_topic(必须来自 items 中的最高分项)。键名必须严格一致，不要多余字段或说明，不得使用代码块。"
     )
     both = await client.agent_structured(
         prompt,
-        {"items": items, "items_raw": state.get("candidate_topics_raw")},
+        {
+            "items": items,
+            "items_raw": state.get("candidate_topics_raw"),
+            "brand_profile": state.get("brand_profile", {}),
+            "scoring_criteria": scoring_criteria
+        },
         ScoreAndChoiceModel,
     )
     if both.get("parsed") is not None:
@@ -211,13 +199,15 @@ async def n7_generate_brief(state: BlogState, runtime) -> BlogState:
         "final_topic": state.get("final_topic"),
         "final_topic_raw": state.get("final_topic_raw"),
         "main_keyword": state.get("main_keyword"),
-        "brand_profile": state.get("brand_profile"),
+        "brand_profile": state.get("brand_profile", {}),
         "product_info": state.get("product_info"),
         "product_applications": state.get("product_applications"),
         "product_highlights": state.get("product_highlights"),
         "product_primary_countries": state.get("product_primary_countries"),
     }
-    prompt = "你是一名资深SEO内容策略专家，根据最终确定的选题，生成SEO写作Brief，结构化输出：goal, audience, outline, word_count, keywords(primary,secondary,long_tail), cta, internal_links, external_links。"
+    prompt = f"""你是一名拥有十年经验的资深SEO内容策略专家。
+请基于【最终确定的选题】和【品牌画像】（重点参考 tone_of_voice 语气和 content_preferences 内容偏好），以及产品信息，生成一份详细的 SEO 写作 Brief。
+结构化输出：goal, audience, outline, word_count, keywords(primary,secondary,long_tail), cta, internal_links, external_links。"""
     both = await client.agent_structured(
         prompt,
         payload,
@@ -238,10 +228,17 @@ async def n8_generate_draft(state: BlogState, runtime) -> BlogState:
         return {"draft_en": state.get("draft_en"), "draft_en_raw": state.get("draft_en_raw"), "logs": ["n8_AI博客初稿生成"]}
     client = await _get_client(runtime)
     brief = state.get("brief", {}) or state.get("brief_raw", {})
-    prompt = "你是一名资深SEO内容策略专家，根据Brief生成英文完整博客草稿，结构化输出content_md为Markdown文本，可选language。仅输出JSON，键名必须严格一致。"
+    brand_profile = state.get("brand_profile", {})
+    product_info = state.get("product_info", {})
+    
+    prompt = "你是一名资深SEO内容策略专家，根据生成的Brief，根据产品的品牌调性信息，生成英文完整博客草稿，结构化输出content_md为Markdown文本，可选language。仅输出JSON，键名必须严格一致。"
     both = await client.agent_structured(
         prompt,
-        brief,
+        {
+            "brief": brief,
+            "brand_profile": brand_profile,
+            "product_info": product_info
+        },
         DraftModel,
     )
     if both.get("parsed") is not None and both["parsed"].content_md:
@@ -253,16 +250,16 @@ async def n8_generate_draft(state: BlogState, runtime) -> BlogState:
     return {"draft_en": "", "draft_en_raw": both.get("raw"), "logs": ["n8_AI博客初稿生成"]}
 
 
-
 async def n8b_generate_draft_zh(state: BlogState, runtime) -> BlogState:
     if _has_value(state.get("draft_zh")):
         return {"draft_zh": state.get("draft_zh"), "draft_zh_raw": state.get("draft_zh_raw"), "logs": ["n8b_中文草稿生成"]}
     client = await _get_client(runtime)
     brief = state.get("brief", {})
+    brand_profile = state.get("brand_profile", {}) or state.get("brand_profile_raw", {})
     prompt = "你是一名资深SEO内容策略专家，根据Brief生成中文完整博客草稿，结构化输出content_md为Markdown文本。仅输出JSON，键名必须严格一致。"
     both = await client.agent_structured(
         prompt,
-        brief or state.get("brief_raw"),
+        {"brief": brief or state.get("brief_raw"), "brand_profile": brand_profile},
         DraftModel,
     )
     if both.get("parsed") is not None and both["parsed"].content_md:
@@ -291,10 +288,13 @@ async def n9_self_check_and_optimize(state: BlogState, runtime) -> BlogState:
     lang_pref = (state.get("language") or "").lower()
     use_zh = "zh" in lang_pref
     draft = (state.get("draft_zh") if use_zh else state.get("draft_en")) or ""
-    prompt_check = "你是一名资深SEO内容策略专家，对照检验标准给出结构化自检报告，列出已满足与不足项。仅输出JSON，键名必须严格一致。"
+    prompt_check = "你是一名资深SEO内容策略专家，对照检验标准（含品牌调性一致性）给出结构化自检报告，列出已满足与不足项。仅输出JSON，键名必须严格一致。"
     both_report = await client.agent_structured(
         prompt_check,
-        draft or (state.get("draft_zh_raw") if use_zh else state.get("draft_en_raw")),
+        {
+            "draft": draft or (state.get("draft_zh_raw") if use_zh else state.get("draft_en_raw")),
+            "brand_profile": state.get("brand_profile", {})
+        },
         SelfCheckReportModel,
     )
     report_raw = both_report.get("raw")
@@ -317,10 +317,14 @@ async def n9_self_check_and_optimize(state: BlogState, runtime) -> BlogState:
         else:
             report = {}
             report_raw = report_raw or ""
-    prompt_fix = "你是一名资深SEO内容策略专家，根据未达标项优化草稿，结构化输出content_md为优化后的Markdown。仅输出JSON，键名必须严格一致。"
+    prompt_fix = "你是一名资深SEO内容策略专家，根据未达标项（结合品牌画像要求）优化草稿，结构化输出content_md为优化后的Markdown。仅输出JSON，键名必须严格一致。"
     both_fix = await client.agent_structured(
         prompt_fix,
-        {"draft": draft, "report": report},
+        {
+            "draft": draft,
+            "report": report,
+            "brand_profile": state.get("brand_profile", {})
+        },
         DraftModel,
     )
     draft_v2_raw = both_fix.get("raw")
@@ -404,21 +408,28 @@ async def n9b_user_prompt_revision(state: BlogState, runtime) -> BlogState:
     return {"draft_v3": fixed, "logs": ["n9b_用户提示二次修改"]}
 
 
-def n10_human_edit_and_confirm(state: BlogState) -> BlogState:
+async def n10_human_edit_and_confirm(state: BlogState) -> BlogState:
     final_article = state.get("draft_v3") or state.get("draft_v2") or state.get("draft_zh") or state.get("draft_en")
     return {"final_article": final_article, "logs": ["n10_人工编辑客户确认"]}
-
 
 
 async def n11_publish_and_archive(state: BlogState, runtime) -> BlogState:
     client = await _get_client(runtime)
     final_article = state.get("final_article") or (state.get("final_topic") or {}).get("summary") or "Content missing"
+    title = (state.get("final_topic") or {}).get("title") or "New Article"
 
     system_prompt = "你是负责发布内容的LangGraph子代理，必须通过你连接的工具把文章发布到Notion，并在结束时返回可访问的URL。"
     human_prompt = f"""
-请将以下文章发布到 Notion 的SEO工作流演示结果中：
+请将以下文章发布到 Notion：
+标题：{title}
+
+文章 Markdown：
 {final_article}
 
+要求：
+1. 优先搜索名称包含“SEO”的页面
+2. 在合适的页面下创建子块；
+3. 创建完成后返回真实的 Notion 页面链接。
 """
     logs = ["n11_发布归档"]
     try:
