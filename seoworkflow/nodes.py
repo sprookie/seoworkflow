@@ -19,7 +19,7 @@ from seoworkflow.state import (
     SelfCheckReportModel,
     EvaluationModel,
 )
-from seoworkflow.adapters.deepseek import get_client, DeepSeekClient
+from seoworkflow.adapters.llm_client import get_client, LLMClient
 from seoworkflow.utils.crawl import parse_page
 from seoworkflow.utils.serp import build_topic_pool
 from seoworkflow.config.brand import get_default_brand_profile
@@ -68,13 +68,11 @@ def clean_payload(data: Any) -> Any:
 
 async def n0_create_task(state: BlogState) -> BlogState:
     task_id = state.get("task_id") or str(uuid.uuid4())
-    return {"task_id": task_id, "logs": ["n0_博客任务创建"]}
+    provider = "deepseek"
+    return {"task_id": task_id, "model_provider": provider, "logs": ["n0_博客任务创建"]}
 
 
 async def n1_load_brand_profile(state: BlogState) -> BlogState:
-    if _has_value(state.get("brand_profile")):
-        return {"logs": ["n1_品牌画像加载"]}
-    
     brand_in = state.get("brand_profile")
     product_name = state.get("product_name") or ""
     main_keyword = state.get("main_keyword") or ""
@@ -83,7 +81,7 @@ async def n1_load_brand_profile(state: BlogState) -> BlogState:
     return {"brand_profile": brand, "logs": ["n1_品牌画像加载"]}
 
 
-async def _get_client(runtime) -> DeepSeekClient:
+async def _get_client(runtime) -> LLMClient:
     try:
         ctx = getattr(runtime, "context", None)
         if ctx and isinstance(ctx, dict) and ctx.get("client"):
@@ -97,6 +95,7 @@ async def n2_parse_product_and_keywords(state: BlogState, runtime) -> BlogState:
     if _has_value(state.get("product_info")):
         return {"logs": ["n2_产品关键词解析"]}
     client = await _get_client(runtime)
+    provider = state.get("model_provider")
     target_url = state.get("target_url")
     main_keyword = state.get("main_keyword")
     product_name = state.get("product_name")
@@ -108,11 +107,12 @@ async def n2_parse_product_and_keywords(state: BlogState, runtime) -> BlogState:
             PARSE_PAGE_STRUCTURE_PROMPT,
             clean_payload(parsed),
             ProductInfoModel,
+            provider=provider,
         )
         if both.get("parsed") is not None:
             info = both["parsed"].model_dump()
         else:
-            refmt = await client.reformat_to_model(both.get("raw"), ProductInfoModel)
+            refmt = await client.reformat_to_model(both.get("raw"), ProductInfoModel, provider=provider)
             if refmt is not None:
                 info = refmt.model_dump()
             else:
@@ -129,11 +129,12 @@ async def n2_parse_product_and_keywords(state: BlogState, runtime) -> BlogState:
             GENERATE_PRODUCT_INFO_PROMPT,
             clean_payload(payload),
             ProductInfoModel,
+            provider=provider,
         )
         if both.get("parsed") is not None:
             info = both["parsed"].model_dump()
         else:
-            refmt = await client.reformat_to_model(both.get("raw"), ProductInfoModel) 
+            refmt = await client.reformat_to_model(both.get("raw"), ProductInfoModel, provider=provider) 
             if refmt is not None:
                 info = refmt.model_dump()
             else:
@@ -146,7 +147,7 @@ async def n3_fetch_industry_competitor_topics(state: BlogState) -> BlogState:
     country = state.get("country") or ""
     language = state.get("language") or ""
     # Run blocking I/O in thread
-    topic_pool = await asyncio.to_thread(build_topic_pool, keyword, country, language)
+    topic_pool = await build_topic_pool(keyword, country, language)
     return {"topic_pool": topic_pool, "logs": ["n3_行业竞品话题抓取"]}
 
 
@@ -154,6 +155,7 @@ async def n4_generate_candidates(state: BlogState, runtime) -> BlogState:
     if _has_value(state.get("candidate_topics")):
         return {"logs": ["n4_选题生成"]}
     client = await _get_client(runtime)
+    provider = state.get("model_provider")
     
     brand = state.get("brand_profile", {})
     prod = state.get("product_info", {})
@@ -164,11 +166,12 @@ async def n4_generate_candidates(state: BlogState, runtime) -> BlogState:
         GENERATE_CANDIDATES_PROMPT,
         clean_payload({"brand": brand, "product": prod, "product_raw": prod_raw, "topics": topic_pool}),
         CandidateListModel,
+        provider=provider,
     )
     if both.get("parsed") is not None and both["parsed"].items:
         candidates: List[Dict[str, Any]] = [i.model_dump() for i in both["parsed"].items]
     else:
-        refmt = await client.reformat_to_model(both.get("raw"), CandidateListModel)
+        refmt = await client.reformat_to_model(both.get("raw"), CandidateListModel, provider=provider)
         if refmt is not None and refmt.items:
             candidates = [i.model_dump() for i in refmt.items]
         else:
@@ -180,6 +183,7 @@ async def n5_score_topics(state: BlogState, runtime) -> BlogState:
     if _has_value(state.get("scored_topics")) and _has_value(state.get("final_topic")):
         return {"logs": ["n5_选题评估打分与确认"]}
     client = await _get_client(runtime)
+    provider = state.get("model_provider")
     items = state.get("candidate_topics", [])
     scoring_criteria = get_scoring_criteria()
     
@@ -192,12 +196,13 @@ async def n5_score_topics(state: BlogState, runtime) -> BlogState:
             "scoring_criteria": scoring_criteria
         }),
         ScoreAndChoiceModel,
+        provider=provider,
     )
     if both.get("parsed") is not None:
         scored: List[Dict[str, Any]] = [i.model_dump() for i in both["parsed"].items]
         final_topic: Dict[str, Any] = both["parsed"].final_topic.model_dump()
         return {"scored_topics": scored, "final_topic": final_topic, "logs": ["n5_选题评估打分与确认"]}
-    refmt = await client.reformat_to_model(both.get("raw"), ScoreAndChoiceModel)
+    refmt = await client.reformat_to_model(both.get("raw"), ScoreAndChoiceModel, provider=provider)
     if refmt is not None:
         scored = [i.model_dump() for i in refmt.items]
         final_topic = refmt.final_topic.model_dump()
@@ -209,6 +214,7 @@ async def n7_generate_brief(state: BlogState, runtime) -> BlogState:
     if _has_value(state.get("brief")):
         return {"logs": ["n7_SEO写作Brief生成"]}
     client = await _get_client(runtime)
+    provider = state.get("model_provider")
     payload = {
         "final_topic": state.get("final_topic"),
         "final_topic_raw": state.get("final_topic_raw"),
@@ -224,11 +230,12 @@ async def n7_generate_brief(state: BlogState, runtime) -> BlogState:
         GENERATE_BRIEF_PROMPT,
         clean_payload(payload),
         BriefModel,
+        provider=provider,
     )
     if both.get("parsed") is not None:
         brief: Dict[str, Any] = both["parsed"].model_dump()
         return {"brief": brief, "logs": ["n7_SEO写作Brief生成"]}
-    refmt = await client.reformat_to_model(both.get("raw"), BriefModel)
+    refmt = await client.reformat_to_model(both.get("raw"), BriefModel, provider=provider)
     if refmt is not None:
         brief = refmt.model_dump()
         return {"brief": brief, "logs": ["n7_SEO写作Brief生成"]}
@@ -239,6 +246,7 @@ async def n8_generate_draft(state: BlogState, runtime) -> BlogState:
     if _has_value(state.get("draft_en")):
         return {"draft_en": state.get("draft_en"), "draft_en_raw": state.get("draft_en_raw"), "logs": ["n8_AI博客初稿生成"]}
     client = await _get_client(runtime)
+    provider = state.get("model_provider")
     brief = state.get("brief", {}) or state.get("brief_raw", {})
     brand_profile = state.get("brand_profile", {})
     product_info = state.get("product_info", {})
@@ -255,11 +263,12 @@ async def n8_generate_draft(state: BlogState, runtime) -> BlogState:
             "reference_articles": reference_articles
         }),
         DraftModel,
+        provider=provider,
     )
     if both.get("parsed") is not None and both["parsed"].content_md:
         content_md = both["parsed"].content_md
         return {"draft_en": content_md, "draft_en_raw": both.get("raw"), "logs": ["n8_AI博客初稿生成"]}
-    refmt = await client.reformat_to_model(both.get("raw"), DraftModel)
+    refmt = await client.reformat_to_model(both.get("raw"), DraftModel, provider=provider)
     if refmt is not None and refmt.content_md:
         return {"draft_en": refmt.content_md, "draft_en_raw": both.get("raw"), "logs": ["n8_AI博客初稿生成"]}
     return {"draft_en": "", "draft_en_raw": both.get("raw"), "logs": ["n8_AI博客初稿生成"]}
@@ -269,6 +278,7 @@ async def n8b_generate_draft_zh(state: BlogState, runtime) -> BlogState:
     if _has_value(state.get("draft_zh")):
         return {"draft_zh": state.get("draft_zh"), "draft_zh_raw": state.get("draft_zh_raw"), "logs": ["n8b_中文草稿生成"]}
     client = await _get_client(runtime)
+    provider = state.get("model_provider")
     brief = state.get("brief", {})
     brand_profile = state.get("brand_profile", {}) or state.get("brand_profile_raw", {})
     
@@ -276,11 +286,12 @@ async def n8b_generate_draft_zh(state: BlogState, runtime) -> BlogState:
         GENERATE_DRAFT_ZH_PROMPT,
         clean_payload({"brief": brief or state.get("brief_raw"), "brand_profile": brand_profile}),
         DraftModel,
+        provider=provider,
     )
     if both.get("parsed") is not None and both["parsed"].content_md:
         content_md = both["parsed"].content_md
         return {"draft_zh": content_md, "draft_zh_raw": both.get("raw"), "logs": ["n8b_中文草稿生成"]}
-    refmt = await client.reformat_to_model(both.get("raw"), DraftModel)
+    refmt = await client.reformat_to_model(both.get("raw"), DraftModel, provider=provider)
     if refmt is not None and refmt.content_md:
         return {"draft_zh": refmt.content_md, "draft_zh_raw": both.get("raw"), "logs": ["n8b_中文草稿生成"]}
     return {"draft_zh": "", "draft_zh_raw": both.get("raw"), "logs": ["n8b_中文草稿生成"]}
@@ -300,6 +311,7 @@ async def n9_self_check_and_optimize(state: BlogState, runtime) -> BlogState:
             "logs": ["n9_AI自检二次优化"],
         }
     client = await _get_client(runtime)
+    provider = state.get("model_provider")
     lang_pref = (state.get("language") or "").lower()
     use_zh = "zh" in lang_pref
     draft = (state.get("draft_zh") if use_zh else state.get("draft_en")) or ""
@@ -318,6 +330,7 @@ async def n9_self_check_and_optimize(state: BlogState, runtime) -> BlogState:
             "reference_articles": reference_articles
         }),
         SelfCheckReportModel,
+        provider=provider,
     )
     report_raw = both_report.get("raw")
     if both_report.get("parsed") is not None:
@@ -328,7 +341,7 @@ async def n9_self_check_and_optimize(state: BlogState, runtime) -> BlogState:
             except Exception:
                 report_raw = str(report)
     else:
-        refmt_rep = await client.reformat_to_model(both_report.get("raw"), SelfCheckReportModel)
+        refmt_rep = await client.reformat_to_model(both_report.get("raw"), SelfCheckReportModel, provider=provider)
         if refmt_rep is not None:
             report = refmt_rep.model_dump()
             if not report_raw:
@@ -349,6 +362,7 @@ async def n9_self_check_and_optimize(state: BlogState, runtime) -> BlogState:
             "reference_articles": reference_articles
         }),
         DraftModel,
+        provider=provider,
     )
     draft_v2_raw = both_fix.get("raw")
     if both_fix.get("parsed") is not None and both_fix["parsed"].content_md:
@@ -359,7 +373,7 @@ async def n9_self_check_and_optimize(state: BlogState, runtime) -> BlogState:
             except Exception:
                 draft_v2_raw = optimized
     else:
-        refmt_fix = await client.reformat_to_model(both_fix.get("raw"), DraftModel)
+        refmt_fix = await client.reformat_to_model(both_fix.get("raw"), DraftModel, provider=provider)
         if refmt_fix is not None and refmt_fix.content_md:
             optimized = refmt_fix.content_md
             if not draft_v2_raw:
@@ -377,6 +391,7 @@ async def n9_self_check_and_optimize(state: BlogState, runtime) -> BlogState:
         EVALUATE_ARTICLE_PROMPT,
         clean_payload({"draft": optimized, "brand_profile": brand_profile}),
         EvaluationModel,
+        provider=provider,
     )
     evaluation_raw = both_eval.get("raw")
     if both_eval.get("parsed") is not None:
@@ -389,7 +404,7 @@ async def n9_self_check_and_optimize(state: BlogState, runtime) -> BlogState:
             except Exception:
                 evaluation_raw = str(both_eval["parsed"].model_dump())
     else:
-        refmt_eval = await client.reformat_to_model(both_eval.get("raw"), EvaluationModel)
+        refmt_eval = await client.reformat_to_model(both_eval.get("raw"), EvaluationModel, provider=provider)
         if refmt_eval is not None:
             score = refmt_eval.score
             breakdown = refmt_eval.breakdown.model_dump()
@@ -415,7 +430,8 @@ async def n9_self_check_and_optimize(state: BlogState, runtime) -> BlogState:
 
 
 async def n9b_user_prompt_revision(state: BlogState, runtime) -> BlogState:
-    client = await _get_client(runtime) 
+    client = await _get_client(runtime)
+    provider = state.get("model_provider")
     draft = state.get("draft_v2") or (state.get("draft_zh") or state.get("draft_en") or "")
     prompt_user = state.get("user_revision_prompt")
     brand_profile = state.get("brand_profile", {}) or state.get("brand_profile_raw", {})
@@ -436,6 +452,7 @@ async def n9b_user_prompt_revision(state: BlogState, runtime) -> BlogState:
             "reference_articles": reference_articles
         }),
         DraftModel,
+        provider=provider,
     )
     fixed = (both_fix.get("parsed") and both_fix["parsed"].content_md) or draft
     return {"draft_v3": fixed, "logs": ["n9b_用户提示二次修改"]}
@@ -448,6 +465,7 @@ async def n10_human_edit_and_confirm(state: BlogState) -> BlogState:
 
 async def n11_publish_and_archive(state: BlogState, runtime) -> BlogState:
     client = await _get_client(runtime)
+    provider = state.get("model_provider")
     final_article = state.get("final_article") or (state.get("final_topic") or {}).get("summary") or "Content missing"
     title = (state.get("final_topic") or {}).get("title") or "New Article"
 
@@ -458,7 +476,8 @@ async def n11_publish_and_archive(state: BlogState, runtime) -> BlogState:
             [
                 SystemMessage(content=PUBLISH_SYSTEM_PROMPT),
                 HumanMessage(content=human_prompt.strip()),
-            ]
+            ],
+            provider=provider,
         )
     except Exception as exc:
         logs.append(f"agent_error:{exc}")

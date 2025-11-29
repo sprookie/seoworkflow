@@ -11,6 +11,7 @@ class BlogState(TypedDict, total=False):
     main_keyword: Optional[str]
     country: Optional[str]
     language: Optional[str]
+    model_provider: Optional[str]
     product_name: Optional[str]
     product_applications: Optional[List[str]]
     product_highlights: Optional[List[str]]

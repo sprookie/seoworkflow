@@ -68,7 +68,7 @@ graph = workflow.compile()
 
 
 async def run_once(input_state: Dict[str, Any]) -> Dict[str, Any]:
-    from seoworkflow.adapters.deepseek import get_client
+    from seoworkflow.adapters.llm_client import get_client
     client = await get_client()
     ctx: GraphContext = {
         "client": client,
