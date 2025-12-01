@@ -100,56 +100,43 @@ class LLMClient:
             inst._tools_ready.set()
         return inst
 
-    async def reformat_to_model(self, content: Any, model: Type[BaseModel], provider: Optional[str] = None) -> Optional[BaseModel]:
-        res = await self.agent_structured(
-            "将用户提供的原始内容转换为严格符合目标schema的结构化输出。",
-            content,
-            model,
-            provider=provider
-        )
-        return res.get("parsed")
-
-    async def agent_structured(
-        self, 
-        prompt: str, 
-        content: Any, 
-        response_model: Type[BaseModel],
-        provider: Optional[str] = None
-    ) -> Dict[str, Any]:
+    async def one_step_chat(
+        self,
+        messages: List[Any],
+        provider: Optional[str] = None,
+        response_format: str = "text"
+    ) -> str:
         """
-        Call the agent with a prompt and content, expecting a structured response matching response_model.
-        Returns a dict with "parsed" (BaseModel instance) and "raw" (str response).
+        Simple direct call to model, returning the content string.
         """
         provider = provider or self.default_provider
-        if provider not in self.llms:
-            # Fallback or error
-            if self.llms:
-                provider = list(self.llms.keys())[0]
-            else:
-                raise RuntimeError("No LLM providers available")
-
         agent = await self._ensure_agent(provider)
         
-        content_str = json.dumps(content, ensure_ascii=False, default=str) if not isinstance(content, str) else content
+        normalized: List[BaseMessage] = []
+        for msg in messages:
+            if isinstance(msg, BaseMessage):
+                normalized.append(msg)
+            elif isinstance(msg, dict):
+                role = msg.get("role", "user")
+                content = msg.get("content", "")
+                if role == "system":
+                    normalized.append(SystemMessage(content=content))
+                else:
+                    normalized.append(HumanMessage(content=content))
+            else:
+                # Fallback
+                normalized.append(HumanMessage(content=str(msg)))
         
-        schema_json = json.dumps(response_model.model_json_schema(), ensure_ascii=False)
-        full_prompt = (
-            f"{prompt}\n\n"
-            f"Input Data:\n{content_str}\n\n"
-            f"Please output ONLY a JSON object matching this schema:\n{schema_json}\n"
-            "Do not include markdown formatting like ```json ... ```."
-        )
+        res = await agent.ainvoke({"messages": normalized})
+        # User requested: response["messages"][-1].content
+        # The agent executor returns a dict with "messages".
+        # We need to access the last message's content.
+        if "messages" in res and len(res["messages"]) > 0:
+            return res["messages"][-1].content
+        
+        # Fallback if 'output' key is present (legacy langchain agent)
+        return res.get("output", "")
 
-        try:
-            res = await agent.ainvoke({"messages": [HumanMessage(content=full_prompt)]})
-            output_text = res.get("output", "")
-            if isinstance(output_text, list):
-                output_text = output_text[0] if output_text else ""
-            
-            parsed = self._parse_model_from_text(str(output_text), response_model)
-            return {"parsed": parsed, "raw": output_text}
-        except Exception as e:
-            return {"parsed": None, "raw": str(e)}
 
     def _parse_model_from_text(self, text: str, model: Type[BaseModel]) -> Optional[BaseModel]:
         if not text:
