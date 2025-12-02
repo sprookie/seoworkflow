@@ -42,8 +42,21 @@ workflow.add_edge("n1_品牌画像加载", "n4_选题生成")
 workflow.add_edge("n3_行业竞品话题抓取", "n4_选题生成")
 workflow.add_edge("n4_选题生成", "n5_选题评估打分")
 workflow.add_edge("n5_选题评估打分", "n7_SEO写作Brief生成")
-workflow.add_edge("n7_SEO写作Brief生成", "n8_AI博客初稿生成")
-workflow.add_edge("n7_SEO写作Brief生成", "n8b_中文草稿生成")
+
+def route_draft_generation(state: BlogState) -> str:
+    lang = state.get("language", "en")
+    if lang and lang.lower().startswith("zh"):
+        return "n8b_中文草稿生成"
+    return "n8_AI博客初稿生成"
+
+workflow.add_conditional_edges(
+    "n7_SEO写作Brief生成",
+    route_draft_generation,
+    {
+        "n8_AI博客初稿生成": "n8_AI博客初稿生成",
+        "n8b_中文草稿生成": "n8b_中文草稿生成"
+    }
+)
 workflow.add_edge("n8_AI博客初稿生成", "n9_AI自检二次优化")
 workflow.add_edge("n8b_中文草稿生成", "n9_AI自检二次优化")
 workflow.add_edge("n9_AI自检二次优化", "n9b_用户提示二次修改")
@@ -54,29 +67,33 @@ workflow.add_edge("n11_发布归档", END)
 graph = workflow.compile()
 
 
-def run_once(input_state: Dict[str, Any]) -> Dict[str, Any]:
-    from seoworkflow.adapters.deepseek import get_client
+async def run_once(input_state: Dict[str, Any]) -> Dict[str, Any]:
+    from seoworkflow.adapters.llm_client import get_client
+    client = await get_client()
     ctx: GraphContext = {
-        "client": get_client(),
+        "client": client,
         "deepseek_api_key": None,
         "deepseek_base_url": None,
         "deepseek_model": None,
     }
-    return graph.invoke(input_state, context=ctx)
+    return await graph.ainvoke(input_state, context=ctx)
 
 
 if __name__ == "__main__":
-    result = run_once(
-        {
-            "client_id": "demo-client",
-            "product_name": "DemoProduct",
-            "main_keyword": "SEO 博客",
-            "country": "CN",
-            "language": "zh-CN",
-            "priority": "普通",
-        }
-    )
+    import asyncio
     import json
+    
+    input_data = {
+        "client_id": "demo-client",
+        "product_name": "Yieryi",
+        "main_keyword": "便携智能土壤检测仪",
+        "country": "US",
+        "language": "en",
+        "priority": "普通",
+    }
+    
+    result = asyncio.run(run_once(input_data))
+    
     print(json.dumps({
         "task_id": result.get("task_id"),
         "final_topic": result.get("final_topic"),

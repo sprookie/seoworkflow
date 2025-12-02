@@ -11,6 +11,7 @@ class BlogState(TypedDict, total=False):
     main_keyword: Optional[str]
     country: Optional[str]
     language: Optional[str]
+    model_provider: Optional[str]
     product_name: Optional[str]
     product_applications: Optional[List[str]]
     product_highlights: Optional[List[str]]
@@ -36,6 +37,7 @@ class BlogState(TypedDict, total=False):
     self_check_report: Dict[str, Any]
     self_check_raw: Any
     draft_v2: Any
+    draft_v2_raw: Any
     draft_v3: Any
     final_article: Any
     publish_info: Dict[str, Any]
@@ -43,6 +45,7 @@ class BlogState(TypedDict, total=False):
     evaluation_score: Optional[float]
     score_breakdown: Dict[str, Any]
     improvement_suggestions: List[str]
+    evaluation_raw: Any
     user_revision_prompt: Optional[str]
     logs: Annotated[List[str], add]
 
