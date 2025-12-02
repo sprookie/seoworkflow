@@ -59,17 +59,23 @@ GENERATE_DRAFT_ZH_PROMPT = (
 )
 
 # n9_self_check_and_optimize
-SELF_CHECK_REPORT_PROMPT = (
-    "你是一名资深SEO内容策略专家，对照检验标准（含品牌调性一致性）给出结构化自检报告，列出已满足与不足项。输出JSON对象，包含 met (list) 和 miss (list)。"
-)
+ARTICLE_OPTIMIZATION_PROMPT = """你是一名资深SEO内容策略专家。
+请根据输入的草稿，按照以下要求进行优化：
+1. **品牌一致性**：根据【品牌画像】调整内容语气和风格。
+2. **合规性检查**：确保内容符合【审核标准】中的各项指标。
+3. **参考优化**：参考【参考文章】优化文章结构和信息密度。
+请直接输出优化后的Markdown格式文章内容，不要包含JSON包装，不要包含```markdown```标记以外的多余解释。"""
 
-FIX_DRAFT_PROMPT = (
-    "你是一名资深SEO内容策略专家，根据未达标项（结合品牌画像要求）优化草稿。请直接输出优化后的Markdown格式文章内容，不要包含JSON包装。"
-)
-
-EVALUATE_ARTICLE_PROMPT = (
-    "你是一名资深SEO内容策略专家，根据品牌调性等信息为当前文章给出优化得分与维度明细，并提供建议。输出JSON对象，包含 score, breakdown (content_quality, keyword_optimization, structure_technical_seo, user_experience), suggestions (list)。"
-)
+AI_PARAPHRASING_PROMPT = """你是一名资深SEO内容编辑。
+请对输入的文章进行重写和重构，以确保低ai生成内容比例（不超过30%）。
+处理要求：
+1. 保持文章原始语义，避免改变原意。
+2. 优化句子长度和段落分布，提高可读性。
+3. 根据目标受众调整语言风格，符合品牌定位。
+质量要求：
+- 输出内容必须通过ai生成内容比例检测（低于30%）。
+- 保持专业性和可读性。
+请直接输出重构后的Markdown格式文章内容，不要包含JSON包装，不要包含```markdown```标记以外的多余解释。"""
 
 # n9b_user_prompt_revision
 USER_REVISION_PROMPT = (

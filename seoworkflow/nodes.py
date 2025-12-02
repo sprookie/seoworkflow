@@ -21,9 +21,8 @@ from seoworkflow.prompts import (
     GENERATE_BRIEF_PROMPT,
     GENERATE_DRAFT_EN_PROMPT,
     GENERATE_DRAFT_ZH_PROMPT,
-    SELF_CHECK_REPORT_PROMPT,
-    FIX_DRAFT_PROMPT,
-    EVALUATE_ARTICLE_PROMPT,
+    ARTICLE_OPTIMIZATION_PROMPT,
+    AI_PARAPHRASING_PROMPT,
     USER_REVISION_PROMPT,
     PUBLISH_SYSTEM_PROMPT,
     PUBLISH_HUMAN_PROMPT_TEMPLATE,
@@ -292,7 +291,7 @@ async def n8b_generate_draft_zh(state: BlogState, runtime) -> BlogState:
 
 
 async def n9_self_check_and_optimize(state: BlogState, runtime) -> BlogState:
-    if _has_value(state.get("draft_v2")) and _has_value(state.get("self_check_report")):
+    if _has_value(state.get("draft_v2")):
         return {"logs": ["n9_AI自检二次优化"]}
     client = await _get_client(runtime)
     provider = state.get("model_provider")
@@ -305,57 +304,32 @@ async def n9_self_check_and_optimize(state: BlogState, runtime) -> BlogState:
     check_criteria = get_check_criteria() if state.get("use_check_criteria", True) else []
     reference_articles = get_reference_articles() if state.get("use_reference", True) else []
     
-    # 1. Report
-    data_report = {
+    # 1. Article Optimization Module
+    data_optimize = {
         "draft": draft,
         "brand_profile": brand_profile,
         "check_criteria": check_criteria,
         "reference_articles": reference_articles
     }
-    raw_report = await client.one_step_chat(
-        [{"role": "user", "content": f"{SELF_CHECK_REPORT_PROMPT}\n\nInput Data:\n{json.dumps(data_report, ensure_ascii=False, default=str)}"}],
+    
+    optimized_draft = await client.one_step_chat(
+        [{"role": "user", "content": f"{ARTICLE_OPTIMIZATION_PROMPT}\n\nInput Data:\n{json.dumps(data_optimize, ensure_ascii=False, default=str)}"}],
         provider=provider
     )
-    report = parse_json_output(raw_report)
-    if not isinstance(report, dict):
-        report = {}
-
-    # 2. Fix
-    data_fix = {
-        "draft": draft,
-        "report": report,
-        "brand_profile": brand_profile,
-        "reference_articles": reference_articles
+    
+    # 2. AI Paraphrasing & Refactoring Module
+    data_paraphrase = {
+        "draft": optimized_draft
     }
-    raw_fix = await client.one_step_chat(
-        [{"role": "user", "content": f"{FIX_DRAFT_PROMPT}\n\nInput Data:\n{json.dumps(data_fix, ensure_ascii=False, default=str)}"}],
+    
+    final_draft = await client.one_step_chat(
+        [{"role": "user", "content": f"{AI_PARAPHRASING_PROMPT}\n\nInput Data:\n{json.dumps(data_paraphrase, ensure_ascii=False, default=str)}"}],
         provider=provider
     )
-    optimized = raw_fix
-
-    # 3. Evaluate
-    data_eval = {
-        "draft": optimized,
-        "brand_profile": brand_profile
-    }
-    raw_eval = await client.one_step_chat(
-        [{"role": "user", "content": f"{EVALUATE_ARTICLE_PROMPT}\n\nInput Data:\n{json.dumps(data_eval, ensure_ascii=False, default=str)}"}],
-        provider=provider
-    )
-    eval_parsed = parse_json_output(raw_eval)
-    score = eval_parsed.get("score") if isinstance(eval_parsed, dict) else None
-    breakdown = eval_parsed.get("breakdown", {}) if isinstance(eval_parsed, dict) else {}
-    suggest = eval_parsed.get("suggestions", []) if isinstance(eval_parsed, dict) else []
 
     return {
-        "draft_v2": optimized,
-        "draft_v2_raw": raw_fix,
-        "self_check_report": report,
-        "self_check_raw": raw_report,
-        "evaluation_score": score,
-        "score_breakdown": breakdown,
-        "improvement_suggestions": suggest,
-        "evaluation_raw": raw_eval,
+        "draft_v2": final_draft,
+        "draft_v2_raw": final_draft,
         "logs": ["n9_AI自检二次优化"],
     }
 

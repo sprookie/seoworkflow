@@ -41,7 +41,7 @@ class LLMClient:
         # Load DeepSeek config
         ds_api_key = os.getenv("DEEPSEEK_API_KEY")
         ds_base_url = os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1")
-        ds_model_name = os.getenv("DEEPSEEK_MODEL", "deepseek-chat")
+        ds_model_name = os.getenv("DEEPSEEK_MODEL", "deepseek-reasoner")
         
         # Load Google config
         google_api_key = os.getenv("GOOGLE_API_KEY")
