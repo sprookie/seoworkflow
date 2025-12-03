@@ -37,6 +37,18 @@ def _has_value(data: Any) -> bool:
     return True
 
 
+def _resolve_provider(base_provider: Optional[str], require_reasoning: bool = False) -> str:
+    """
+    Resolve the actual model provider to use.
+    If base_provider is 'deepseek', switch between 'deepseek_chat' and 'deepseek_reasoner'.
+    """
+    if not base_provider:
+        return "deepseek"
+    if base_provider == "deepseek":
+        return "deepseek_reasoner" if require_reasoning else "deepseek_chat"
+    return base_provider
+
+
 def parse_json_output(text: str) -> Any:
     """
     Simple JSON parser that handles Markdown code blocks.
@@ -113,11 +125,24 @@ async def _get_client(runtime) -> LLMClient:
     return await get_client()
 
 
+def _get_provider(state: BlogState, reasoner: bool = False) -> str:
+    """
+    Determine which provider to use based on state and task complexity.
+    If base provider is deepseek, select chat or reasoner model.
+    """
+    base = state.get("model_provider", "deepseek")
+    if base.startswith("deepseek"):
+        if reasoner:
+            return "deepseek_reasoner"
+        return "deepseek_chat"
+    return base
+
+
 async def n2_parse_product_and_keywords(state: BlogState, runtime) -> BlogState:
     if _has_value(state.get("product_info")):
         return {"logs": ["n2_产品关键词解析"]}
     client = await _get_client(runtime)
-    provider = state.get("model_provider")
+    provider = _get_provider(state, reasoner=False) # Simple task -> Chat
     target_url = state.get("target_url")
     
     if target_url:
@@ -163,7 +188,7 @@ async def n4_generate_candidates(state: BlogState, runtime) -> BlogState:
     
     raw_resp = await client.one_step_chat(
         [{"role": "user", "content": f"{GENERATE_CANDIDATES_PROMPT}\n\nInput Data:\n{json.dumps(data, ensure_ascii=False, default=str)}"}],
-        provider=provider
+        provider=_resolve_provider(provider, require_reasoning=True)
     )
     
     parsed = parse_json_output(raw_resp)
@@ -190,7 +215,7 @@ async def n5_score_topics(state: BlogState, runtime) -> BlogState:
     
     raw_resp = await client.one_step_chat(
         [{"role": "user", "content": f"{SCORE_TOPICS_PROMPT}\n\nInput Data:\n{json.dumps(data, ensure_ascii=False, default=str)}"}],
-        provider=provider
+        provider=_resolve_provider(provider, require_reasoning=True)
     )
     
     parsed = parse_json_output(raw_resp)
@@ -228,7 +253,7 @@ async def n7_generate_brief(state: BlogState, runtime) -> BlogState:
     
     raw_resp = await client.one_step_chat(
         [{"role": "user", "content": f"{GENERATE_BRIEF_PROMPT}\n\nInput Data:\n{json.dumps(data, ensure_ascii=False, default=str)}"}],
-        provider=provider
+        provider=_resolve_provider(provider, require_reasoning=True)
     )
     
     brief = parse_json_output(raw_resp)
@@ -314,7 +339,7 @@ async def n9_self_check_and_optimize(state: BlogState, runtime) -> BlogState:
     
     optimized_draft = await client.one_step_chat(
         [{"role": "user", "content": f"{ARTICLE_OPTIMIZATION_PROMPT}\n\nInput Data:\n{json.dumps(data_optimize, ensure_ascii=False, default=str)}"}],
-        provider=provider
+        provider=_resolve_provider(provider, require_reasoning=True)
     )
     
     # 2. AI Paraphrasing & Refactoring Module
@@ -324,7 +349,7 @@ async def n9_self_check_and_optimize(state: BlogState, runtime) -> BlogState:
     
     final_draft = await client.one_step_chat(
         [{"role": "user", "content": f"{AI_PARAPHRASING_PROMPT}\n\nInput Data:\n{json.dumps(data_paraphrase, ensure_ascii=False, default=str)}"}],
-        provider=provider
+        provider=_resolve_provider(provider, require_reasoning=False)
     )
 
     return {
