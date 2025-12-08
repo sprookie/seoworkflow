@@ -339,7 +339,7 @@ async def n9_self_check_and_optimize(state: BlogState, runtime) -> BlogState:
     
     optimized_draft = await client.one_step_chat(
         [{"role": "user", "content": f"{ARTICLE_OPTIMIZATION_PROMPT}\n\nInput Data:\n{json.dumps(data_optimize, ensure_ascii=False, default=str)}"}],
-        provider=_resolve_provider(provider, require_reasoning=True)
+        provider=_resolve_provider(provider, require_reasoning=False)
     )
     
     # 2. AI Paraphrasing & Refactoring Module
@@ -349,7 +349,7 @@ async def n9_self_check_and_optimize(state: BlogState, runtime) -> BlogState:
     
     final_draft = await client.one_step_chat(
         [{"role": "user", "content": f"{AI_PARAPHRASING_PROMPT}\n\nInput Data:\n{json.dumps(data_paraphrase, ensure_ascii=False, default=str)}"}],
-        provider=_resolve_provider(provider, require_reasoning=False)
+        provider=_resolve_provider(provider, require_reasoning=True)
     )
 
     return {
