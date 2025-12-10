@@ -1,55 +1,61 @@
-import sys
 import os
 import asyncio
-import shutil
-from langchain_mcp_adapters.client import MultiServerMCPClient
-from langchain.agents import create_agent
+from dotenv import load_dotenv
+from langchain_core.messages import HumanMessage
 
-def require_env(name: str) -> str:
-    v = os.environ.get(name)
-    if not v:
-        raise RuntimeError(f"缺少环境变量: {name}")
-    return v
-
-def ensure_npx() -> None:
-    if not shutil.which("npx"):
-        raise RuntimeError("未找到 npx，请安装 Node.js 并将其加入 PATH")
+try:
+    from langchain_openai import ChatOpenAI
+except ImportError:
+    print("Error: langchain_openai not installed.")
+    ChatOpenAI = None
 
 async def main():
-    ensure_npx()
-    notion_token = require_env("NOTION_TOKEN")
-    deepseek_key = require_env("DEEPSEEK_API_KEY")
+    # Load environment variables from .env file
+    load_dotenv()
 
-    client = MultiServerMCPClient(
-        {
-            "notionApi": {
-                "transport": "stdio",
-                "command": "npx",
-                "args": ["-y", "@notionhq/notion-mcp-server"],
-                "env": {"NOTION_TOKEN": notion_token},
-            }
-        }
-    )
+    google_api_key = os.getenv("GOOGLE_API_KEY")
+    google_model_name = os.getenv("GOOGLE_MODEL", "gemini-1.5-pro")
+    openai_base_url = os.getenv("OPENAI_BASE_URL")
+    
+    print(f"Testing Google Gemini Configuration...")
+    print(f"API Key present: {bool(google_api_key)}")
+    print(f"Model: {google_model_name}")
+    print(f"Base URL: {openai_base_url}")
 
+    if not google_api_key:
+        print("Error: GOOGLE_API_KEY is missing in environment.")
+        return
+
+    if not ChatOpenAI:
+        print("Error: langchain_google_genai library is missing.")
+        return
+
+    print("\nInitializing ChatOpenAI...")
     try:
-        tools = await client.get_tools()
+        # Replicating the configuration requested by the user
+        # Note: We are checking if this configuration works.
+        llm = ChatOpenAI(
+            model=google_model_name,
+            openai_api_key=google_api_key,
+            # Passing base_url as requested. 
+            # Note: If the library doesn't support this argument, it will throw a TypeError.
+            base_url=openai_base_url, 
+        )
+
+        print("Invoking model...")
+        msg = HumanMessage(content="Hello! Please confirm you are receiving this message.")
+        response = await llm.ainvoke([msg])
+        
+        print("\n--- Response Received ---")
+        print(response.content)
+        print("-------------------------")
+        print("Test passed successfully.")
+
+    except TypeError as te:
+        print(f"\nConfiguration Error (TypeError): {te}")
+        print("It seems 'base_url' might not be a valid argument for ChatGoogleGenerativeAI, or another parameter is incorrect.")
     except Exception as e:
-        raise RuntimeError(f"MCP 工具加载失败: {e}")
-
-    agent = create_agent("deepseek-chat", tools)
-
-    notion_response = await agent.ainvoke(
-        {
-            "messages": [
-                {
-                    "role": "user",
-                    "content": "请在我的 Notion 里创建一个名为'MCP测试'的页面，内容写'Hello from Python!'",
-                }
-            ]
-        }
-    )
-
-    print("Agent response:", notion_response)
+        print(f"\nRuntime Error: {e}")
 
 if __name__ == "__main__":
     asyncio.run(main())

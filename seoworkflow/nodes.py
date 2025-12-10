@@ -102,7 +102,7 @@ def parse_json_output(text: str) -> Any:
 
 async def n0_create_task(state: BlogState) -> BlogState:
     task_id = state.get("task_id") or str(uuid.uuid4())
-    provider = "deepseek"
+    provider = "google"
     return {"task_id": task_id, "model_provider": provider, "logs": ["n0_博客任务创建"]}
 
 

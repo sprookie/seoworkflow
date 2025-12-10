@@ -6,10 +6,6 @@ from typing import Any, Dict, List, Optional, Type
 
 from langchain.agents import create_agent
 from langchain_openai import ChatOpenAI
-try:
-    from langchain_google_genai import ChatGoogleGenerativeAI
-except ImportError:
-    ChatGoogleGenerativeAI = None
 
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from pydantic import BaseModel, ValidationError
@@ -18,7 +14,7 @@ class LLMClient:
     def __init__(
         self, 
         llms: Dict[str, Any], 
-        default_provider: str = "deepseek",
+        default_provider: str = "google",
     ) -> None:
         self.llms = llms
         self.default_provider = default_provider
@@ -64,15 +60,14 @@ class LLMClient:
                 base_url=openai_base_url if openai_base_url else None
             )
             
-        if google_api_key and ChatGoogleGenerativeAI:
-            llms["google"] = ChatGoogleGenerativeAI(
-                model=google_model_name,
-                google_api_key=google_api_key,
+        if google_api_key:
+            llms["google"] = ChatOpenAI(
+                model_name=google_model_name,
+                api_key=google_api_key,
                 base_url=openai_base_url,
-                convert_system_message_to_human=True 
             )
-        elif google_api_key and not ChatGoogleGenerativeAI:
-            print("Warning: GOOGLE_API_KEY found but langchain-google-genai not installed.")
+        elif google_api_key:
+            print("Warning: GOOGLE_API_KEY found but langchain-openai not installed.")
 
         inst = cls(llms=llms)
         return inst
