@@ -263,6 +263,7 @@ async def n7_generate_brief(state: BlogState, runtime) -> BlogState:
     return {"brief": brief, "brief_raw": raw_resp, "logs": ["n7_SEO写作Brief生成"]}
 
 
+
 async def n8_generate_draft(state: BlogState, runtime) -> BlogState:
     if _has_value(state.get("draft_en")):
         return {"logs": ["n8_AI博客初稿生成"]}

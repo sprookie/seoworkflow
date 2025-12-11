@@ -1,0 +1,29 @@
+# Backend Dockerfile
+FROM python:3.11-slim
+
+WORKDIR /app
+
+# Install system dependencies
+RUN apt-get update && apt-get install -y \
+    build-essential \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
+
+# Copy requirements
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+# Copy source code
+COPY . .
+
+# Create necessary directories
+RUN mkdir -p uploaded_images generated_images
+
+# Expose ports
+EXPOSE 8000
+EXPOSE 8123
+
+# Start script
+# We run both the FastAPI backend and LangGraph server in one container for simplicity in this setup
+# In production, these should likely be separate services
+CMD ["sh", "-c", "uvicorn backend_server:app --host 0.0.0.0 --port 8000 & langgraph dev --host 0.0.0.0 --port 8123"]

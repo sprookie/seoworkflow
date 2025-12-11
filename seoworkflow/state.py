@@ -39,6 +39,7 @@ class BlogState(TypedDict, total=False):
     draft_v2: Any
     draft_v2_raw: Any
     draft_v3: Any
+    generated_images: List[str]
     final_article: Any
     publish_info: Dict[str, Any]
     bilingual_pairs: List[Dict[str, str]]
