@@ -16,13 +16,23 @@ from passlib.context import CryptContext
 from jose import JWTError, jwt
 
 from seoworkflow.utils.image_gen import generate_image
+from seoworkflow.graph import workflow
+from langgraph.checkpoint.memory import MemorySaver
+from langgraph.types import Command
+from seoworkflow.state import BlogState
+from seoworkflow.adapters.llm_client import get_client
 
 # Load environment variables
 load_dotenv()
 API_KEY = os.getenv("GOOGLE_API_KEY")
 SECRET_KEY = "your-secret-key-should-be-in-env"
 ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = 300 # Long session for dev
+ACCESS_TOKEN_EXPIRE_MINUTES = 30  # Short-lived access token
+REFRESH_TOKEN_EXPIRE_DAYS = 7     # Long-lived refresh token
+
+# Compile graph with checkpointer for this backend process
+checkpointer = MemorySaver()
+graph = workflow.compile(checkpointer=checkpointer)
 
 # --- Database Setup ---
 SQLALCHEMY_DATABASE_URL = "sqlite:///./seoworkflow.db"
@@ -80,7 +90,14 @@ def get_password_hash(password):
 def create_access_token(data: dict):
     to_encode = data.copy()
     expire = datetime.utcnow() + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-    to_encode.update({"exp": expire})
+    to_encode.update({"exp": expire, "type": "access"})
+    encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
+    return encoded_jwt
+
+def create_refresh_token(data: dict):
+    to_encode = data.copy()
+    expire = datetime.utcnow() + timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS)
+    to_encode.update({"exp": expire, "type": "refresh"})
     encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
     return encoded_jwt
 
@@ -133,7 +150,11 @@ class UserCreate(BaseModel):
 
 class Token(BaseModel):
     access_token: str
+    refresh_token: str
     token_type: str
+
+class RefreshTokenRequest(BaseModel):
+    refresh_token: str
 
 class GenerateRequest(BaseModel):
     prompt: str
@@ -175,7 +196,34 @@ async def login_for_access_token(form_data: OAuth2PasswordRequestForm = Depends(
             headers={"WWW-Authenticate": "Bearer"},
         )
     access_token = create_access_token(data={"sub": user.username})
-    return {"access_token": access_token, "token_type": "bearer"}
+    refresh_token = create_refresh_token(data={"sub": user.username})
+    return {"access_token": access_token, "refresh_token": refresh_token, "token_type": "bearer"}
+
+@app.post("/auth/refresh", response_model=Token)
+async def refresh_token(request: RefreshTokenRequest, db: Session = Depends(get_db)):
+    credentials_exception = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Could not validate credentials",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+    try:
+        payload = jwt.decode(request.refresh_token, SECRET_KEY, algorithms=[ALGORITHM])
+        username: str = payload.get("sub")
+        token_type: str = payload.get("type")
+        if username is None or token_type != "refresh":
+            raise credentials_exception
+    except JWTError:
+        raise credentials_exception
+    
+    user = db.query(User).filter(User.username == username).first()
+    if user is None:
+        raise credentials_exception
+        
+    access_token = create_access_token(data={"sub": user.username})
+    # Rotate refresh token (optional, but good practice)
+    new_refresh_token = create_refresh_token(data={"sub": user.username})
+    
+    return {"access_token": access_token, "refresh_token": new_refresh_token, "token_type": "bearer"}
 
 @app.get("/users/me")
 async def read_users_me(current_user: User = Depends(get_current_user)):
@@ -289,6 +337,107 @@ async def get_image(filename: str):
          return FileResponse(filename)
 
     raise HTTPException(status_code=404, detail="Image not found")
+
+# --- Workflow Routes ---
+
+class WorkflowStartRequest(BaseModel):
+    thread_id: str
+    product_name: str
+    main_keyword: str
+    country: str
+    language: str
+    priority: str = "普通"
+    user_revision_prompt: Optional[str] = None
+    model_provider: Optional[str] = "google"
+
+class WorkflowResumeRequest(BaseModel):
+    thread_id: str
+    final_article: str
+
+@app.post("/workflow/start")
+async def start_workflow(req: WorkflowStartRequest, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    # Verify thread exists and belongs to user
+    db_thread = db.query(Thread).filter(Thread.thread_id == req.thread_id).first()
+    if not db_thread:
+        raise HTTPException(status_code=404, detail="Thread not found")
+    if db_thread.user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Not authorized")
+    
+    # Update status
+    db_thread.status = "running"
+    db.commit()
+    
+    input_state = {
+        "product_name": req.product_name,
+        "main_keyword": req.main_keyword,
+        "country": req.country,
+        "language": req.language,
+        "priority": req.priority,
+        "user_revision_prompt": req.user_revision_prompt,
+        "model_provider": req.model_provider,
+    }
+    
+    config = {"configurable": {"thread_id": req.thread_id}}
+    
+    client = await get_client()
+    ctx = {
+        "client": client,
+        "deepseek_api_key": None,
+        "deepseek_base_url": None,
+        "deepseek_model": None
+    }
+    
+    # Run graph
+    # If it interrupts, it will return the state snapshot or the partial state
+    result = await graph.ainvoke(input_state, config=config, context=ctx)
+    
+    return {"status": "started", "state": result}
+
+@app.get("/workflow/state/{thread_id}")
+async def get_workflow_state(thread_id: str, current_user: User = Depends(get_current_user)):
+    config = {"configurable": {"thread_id": thread_id}}
+    state = await graph.aget_state(config)
+    
+    if not state:
+        return {"values": {}, "next": [], "interrupt": None}
+    
+    next_steps = list(state.next) if state.next else []
+    
+    # Check for interrupts
+    interrupt_value = None
+    # Debug print
+    # print(f"DEBUG State Tasks: {state.tasks}")
+    if state.tasks:
+        for task in state.tasks:
+             if task.interrupts:
+                 interrupt_value = task.interrupts[0].value
+                 break
+    
+    return {
+        "values": state.values,
+        "next": next_steps,
+        "interrupt": interrupt_value
+    }
+
+@app.post("/workflow/resume")
+async def resume_workflow(req: WorkflowResumeRequest, current_user: User = Depends(get_current_user)):
+    config = {"configurable": {"thread_id": req.thread_id}}
+    
+    client = await get_client()
+    ctx = {
+        "client": client,
+        "deepseek_api_key": None,
+        "deepseek_base_url": None,
+        "deepseek_model": None
+    }
+    
+    # Resume with the edited article
+    # The interrupt() call in the node returns this value
+    command = Command(resume={"final_article": req.final_article})
+    
+    result = await graph.ainvoke(command, config=config, context=ctx)
+    
+    return {"status": "resumed", "state": result}
 
 if __name__ == "__main__":
     import uvicorn

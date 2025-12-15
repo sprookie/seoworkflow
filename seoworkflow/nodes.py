@@ -4,6 +4,7 @@ import uuid
 from typing import Any, Dict, List, Optional
 
 from langchain_core.messages import HumanMessage, SystemMessage
+from langgraph.types import interrupt
 
 from seoworkflow.config import brand
 from seoworkflow.state import BlogState, GraphContext
@@ -388,7 +389,19 @@ async def n9b_user_prompt_revision(state: BlogState, runtime) -> BlogState:
 
 
 async def n10_human_edit_and_confirm(state: BlogState) -> BlogState:
-    final_article = state.get("draft_v3") or state.get("draft_v2") or state.get("draft_zh") or state.get("draft_en")
+    current_draft = state.get("draft_v3") or state.get("draft_v2") or state.get("draft_zh") or state.get("draft_en")
+    
+    # Interrupt for human review/editing
+    # The workflow will pause and return this value in __interrupt__
+    response = interrupt({
+        "type": "human_review",
+        "current_draft": current_draft,
+        "msg": "Please review and edit the draft if needed."
+    })
+    
+    # When resumed, response will contain the input provided by the user (via Command)
+    final_article = response.get("final_article", current_draft)
+    
     return {"final_article": final_article, "logs": ["n10_人工编辑客户确认"]}
 
 

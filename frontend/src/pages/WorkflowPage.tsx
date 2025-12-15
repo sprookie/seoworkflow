@@ -32,7 +32,37 @@ const WorkflowPage: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [logs, setLogs] = useState<string[]>([]);
   const [result, setResult] = useState<any>(null);
+  const [interrupt, setInterrupt] = useState<any>(null);
+  const [editedArticle, setEditedArticle] = useState<string>("");
+  const [hasLoadedDraft, setHasLoadedDraft] = useState(false);
   const [pollIntervalId, setPollIntervalId] = useState<any>(null);
+  
+  // Markdown Editor Component (Simple Version)
+  // Defined outside component or memoized to prevent re-renders losing focus
+  const MarkdownEditor = React.useCallback(({ value, onChange, placeholder }: { value: string, onChange: (v: string) => void, placeholder?: string }) => {
+      return (
+          <div className="flex flex-col h-full border rounded-lg overflow-hidden bg-white shadow-sm">
+              <div className="bg-gray-50 border-b px-4 py-2 flex items-center gap-2 text-sm text-gray-600">
+                  <span className="font-bold">Markdown Editor</span>
+                  <div className="h-4 w-px bg-gray-300 mx-2"></div>
+                  <button className="hover:text-blue-600">Bold</button>
+                  <button className="hover:text-blue-600">Italic</button>
+                  <button className="hover:text-blue-600">H1</button>
+                  <button className="hover:text-blue-600">Link</button>
+              </div>
+              <textarea
+                  value={value}
+                  onChange={(e) => onChange(e.target.value)}
+                  className="flex-1 w-full p-4 font-mono text-sm resize-none focus:outline-none focus:bg-blue-50/10 transition-colors"
+                  placeholder={placeholder}
+                  spellCheck={false}
+              />
+              <div className="bg-gray-50 border-t px-4 py-1 text-xs text-gray-400 text-right">
+                  {value.length} characters
+              </div>
+          </div>
+      );
+  }, []);
 
   // Fetch threads on mount
   useEffect(() => {
@@ -41,10 +71,13 @@ const WorkflowPage: React.FC = () => {
 
   // Poll active thread state
   useEffect(() => {
-    if (activeThreadId) {
+    if (activeThreadId && activeThreadId !== 'new') {
       // Clear previous logs/result
       setLogs([]);
       setResult(null);
+      setInterrupt(null);
+      setEditedArticle("");
+      setHasLoadedDraft(false);
       
       // Start polling
       const id = setInterval(() => fetchThreadState(activeThreadId), 3000);
@@ -71,8 +104,8 @@ const WorkflowPage: React.FC = () => {
 
   const fetchThreadState = async (threadId: string) => {
     try {
-      const res = await axios.get(`/api/langgraph/threads/${threadId}/state`);
-      const values = res.data.values;
+      const res = await axios.get(`/api/images/workflow/state/${threadId}`);
+      const { values, interrupt: interruptData } = res.data;
       
       if (values) {
         // Update logs
@@ -80,13 +113,26 @@ const WorkflowPage: React.FC = () => {
           setLogs(values.logs);
         }
         
-        // Check for final result
-        if (values.final_article) {
+        // Check for final result if finished
+        if (values.final_article && !interruptData) {
           setResult(values);
-          // Stop polling if done (optional, but good for perf)
-          // But user might want to see if more logs come, so maybe keep polling or reduce freq
         }
       }
+
+      if (interruptData) {
+          setInterrupt(interruptData);
+          // Only set if we haven't started editing (or if it's a fresh interrupt)
+          setHasLoadedDraft(prev => {
+              if (!prev) {
+                  setEditedArticle(interruptData.current_draft || "");
+                  return true;
+              }
+              return prev;
+          });
+      } else {
+          setInterrupt(null);
+      }
+
     } catch (err) {
       console.error("Failed to fetch thread state", err);
     }
@@ -100,33 +146,26 @@ const WorkflowPage: React.FC = () => {
     
     setLoading(true);
     try {
-      // 1. Create LangGraph Thread
-      const lgRes = await axios.post('/api/langgraph/threads', {
-        metadata: { product: input.product_name }
-      });
-      const threadId = lgRes.data.thread_id;
+      // Generate ID (Must be UUID for LangGraph)
+      const threadId = crypto.randomUUID();
 
-      // 2. Register in Backend
+      // 1. Create Thread in DB (User's preferred method)
       await axios.post('/api/images/api/threads', {
         thread_id: threadId,
         product_name: input.product_name
       });
-      
-      // 3. Start Run
-      // Get Assistant ID first
-      const assistantsRes = await axios.post('/api/langgraph/assistants/search', {});
-      const assistantId = assistantsRes.data[0].assistant_id;
 
-      await axios.post(`/api/langgraph/threads/${threadId}/runs`, {
-        assistant_id: assistantId,
-        input: {
-          product_name: input.product_name,
-          main_keyword: input.main_keyword,
-          country: input.country,
-          language: input.language
-        }
-      });
+      // 2. Start Workflow via Backend (Async, don't await result to avoid blocking UI)
+      axios.post('/api/images/workflow/start', {
+        thread_id: threadId,
+        product_name: input.product_name,
+        main_keyword: input.main_keyword,
+        country: input.country,
+        language: input.language,
+        model_provider: 'deepseek'
+      }).catch(err => console.error("Workflow start background error:", err));
 
+      // Immediate UI update
       await fetchThreads();
       setActiveThreadId(threadId);
       
@@ -136,6 +175,21 @@ const WorkflowPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleResume = async () => {
+      if (!activeThreadId) return;
+      try {
+          await axios.post(`/api/images/workflow/resume`, {
+              thread_id: activeThreadId,
+              final_article: editedArticle
+          });
+          setInterrupt(null); 
+          // Polling will continue
+      } catch (err) {
+          console.error("Failed to resume", err);
+          alert("Failed to resume workflow");
+      }
   };
 
   const handleDeleteThread = async (e: React.MouseEvent, tId: string) => {
@@ -298,29 +352,60 @@ const WorkflowPage: React.FC = () => {
                    <span>Final Result</span>
                    {result && <CheckCircle className="text-green-500 w-5 h-5" />}
                  </div>
-                 <div className="flex-1 p-6 overflow-y-auto">
-                    {result ? (
-                      <div className="space-y-6">
+                 <div className="flex-1 p-6 overflow-y-auto h-full flex flex-col">
+                    {interrupt ? (
+                       <div className="h-full flex flex-col">
+                           <div className="bg-yellow-50 border border-yellow-200 p-4 rounded-lg mb-4 text-yellow-800 text-sm flex items-start gap-2">
+                               <div className="mt-0.5">⚠️</div>
+                               <div>
+                                   <div className="font-bold">Human Review Required</div>
+                                   <div>{interrupt.msg || "Please review and edit the draft below before proceeding."}</div>
+                               </div>
+                           </div>
+                           
+                           <div className="flex-1 min-h-0 mb-4">
+                               <MarkdownEditor
+                                   value={editedArticle}
+                                   onChange={setEditedArticle}
+                                   placeholder="Edit article here..."
+                               />
+                           </div>
+
+                           <div className="flex justify-end gap-3">
+                               <button
+                                   onClick={handleResume}
+                                   className="bg-green-600 text-white px-6 py-2 rounded-lg hover:bg-green-700 transition-colors font-medium flex items-center gap-2 shadow-sm"
+                               >
+                                   <CheckCircle size={18} />
+                                   Confirm & Publish
+                               </button>
+                           </div>
+                       </div>
+                    ) : result ? (
+                      <div className="space-y-6 h-full flex flex-col">
                         {result.final_topic && (
-                          <div className="p-4 bg-blue-50 rounded-lg border border-blue-100">
+                          <div className="p-4 bg-blue-50 rounded-lg border border-blue-100 shrink-0">
                             <span className="text-xs font-bold text-blue-600 uppercase">Topic</span>
                             <h3 className="font-bold text-gray-900 mt-1 text-lg">{result.final_topic.title}</h3>
                           </div>
                         )}
                         
                         {result.final_article && (
-                          <div className="prose max-w-none">
-                            <div className="p-4 border rounded-lg bg-gray-50 text-sm whitespace-pre-wrap font-sans leading-relaxed">
-                              {typeof result.final_article === 'string' 
-                                ? result.final_article 
-                                : JSON.stringify(result.final_article, null, 2)}
-                            </div>
+                          <div className="flex-1 min-h-0 flex flex-col">
+                              <h4 className="font-bold text-gray-700 mb-2 shrink-0">Final Article</h4>
+                              <div className="flex-1 min-h-0">
+                                   <MarkdownEditor
+                                       value={typeof result.final_article === 'string' ? result.final_article : JSON.stringify(result.final_article, null, 2)}
+                                       onChange={() => {}} // Read-only for now, or could allow local edits
+                                       placeholder="Final result"
+                                   />
+                              </div>
                           </div>
                         )}
 
                         {/* Generated Images Display inside Workflow */}
                          {result.generated_images && result.generated_images.length > 0 && (
-                            <div>
+                            <div className="shrink-0">
                                <h4 className="font-bold text-gray-700 mb-2">Generated Assets</h4>
                                <div className="grid grid-cols-2 gap-4">
                                   {result.generated_images.map((img: string, idx: number) => (
