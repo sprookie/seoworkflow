@@ -6,6 +6,7 @@ from operator import add
 
 class BlogState(TypedDict, total=False):
     task_id: str
+    app_type: Optional[str]  # "seo_blog" or "linkedin"
     client_id: Optional[str]
     target_url: Optional[str]
     main_keyword: Optional[str]
@@ -49,6 +50,13 @@ class BlogState(TypedDict, total=False):
     evaluation_raw: Any
     user_revision_prompt: Optional[str]
     logs: Annotated[List[str], add]
+
+    # LinkedIn Specific Fields
+    linkedin_competitors: Optional[List[str]]  # URLs
+    target_audience_persona: Optional[str]
+    competitor_insights: Dict[str, Any]
+    content_strategy_map: Dict[str, Any]  # N0-A Output
+    asset_library: List[Dict[str, Any]]  # N1 Output
 
 
 class GraphContext(TypedDict, total=False):

@@ -14,7 +14,7 @@ class LLMClient:
     def __init__(
         self, 
         llms: Dict[str, Any], 
-        default_provider: str = "google",
+        default_provider: str = "deepseek",
     ) -> None:
         self.llms = llms
         self.default_provider = default_provider
@@ -35,6 +35,8 @@ class LLMClient:
         openai_api_key = os.getenv("OPENAI_API_KEY")
         openai_base_url = os.getenv("OPENAI_BASE_URL")
         openai_model_name = os.getenv("OPENAI_MODEL", "gpt-5")
+        
+        print(f"[DEBUG] LLMClient.create - DeepSeek Key: {'Yes' if ds_api_key else 'No'}, Google Key: {'Yes' if google_api_key else 'No'}, OpenAI Key: {'Yes' if openai_api_key else 'No'}")
         
         llms = {}
         
@@ -141,6 +143,7 @@ class LLMClient:
             return None
 
     async def _ensure_agent(self, provider: str):
+        print(f"[DEBUG] _ensure_agent requested: {provider}")
         if provider in self._agents:
             return self._agents[provider]
             
@@ -148,15 +151,48 @@ class LLMClient:
             if provider in self._agents:
                 return self._agents[provider]
             
-            llm = self.llms.get(provider)
-            if llm is None:
-                raise RuntimeError(f"LLM provider '{provider}' not initialized.")
+            # Fallback for deepseek if only deepseek is passed but deepseek_chat is meant
+            target_llm = provider
+            if provider == "deepseek":
+                target_llm = "deepseek_chat"
                 
-            self._agents[provider] = create_agent(
-                model=llm,
-                tools=[], # No tools anymore
-                system_prompt="你是一个负责SEO与内容发布的多功能助手，需严格按照指令输出。",
-            )
+            llm = self.llms.get(target_llm)
+            
+            # If still None, try generic fallback if available
+            if llm is None and provider == "deepseek_reasoner":
+                 # If reasoner requested but not found, fallback to chat
+                 llm = self.llms.get("deepseek_chat")
+
+            if llm is None:
+                # Last resort fallback to default provider if specific one missing
+                llm = self.llms.get(self.default_provider)
+                if llm is None:
+                     # Absolute last resort, pick any available
+                     if self.llms:
+                         llm = next(iter(self.llms.values()))
+            
+            if llm is None:
+                raise RuntimeError(f"LLM provider '{provider}' not initialized and no fallback available.")
+                
+            # Direct LLM invocation agent (simple wrapper)
+            # We don't use 'create_agent' complex structure for simple chat anymore to avoid overhead
+            # We just return an object that has .ainvoke method matching the expected interface
+            
+            class SimpleAgent:
+                def __init__(self, llm_instance):
+                    self.llm = llm_instance
+                
+                async def ainvoke(self, input_dict):
+                    msgs = input_dict.get("messages", [])
+                    resp = await self.llm.ainvoke(msgs)
+                    # Return structure compatible with expected output
+                    return {"messages": msgs + [resp], "output": resp.content}
+
+            self._agents[provider] = SimpleAgent(llm)
+            # Safe access to model_name and base_url (they might be private or named differently)
+            m_name = getattr(llm, "model_name", getattr(llm, "model", "unknown"))
+            b_url = getattr(llm, "base_url", getattr(llm, "openai_api_base", "default"))
+            print(f"[DEBUG] _ensure_agent resolved to: {m_name} (Base URL: {b_url})")
             return self._agents[provider]
 
     async def agent_invoke(self, messages: List[Any], provider: Optional[str] = None) -> Dict[str, Any]:

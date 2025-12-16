@@ -56,6 +56,8 @@ class Thread(Base):
     thread_id = Column(String, unique=True, index=True) # LangGraph Thread ID
     user_id = Column(Integer, ForeignKey("users.id"))
     product_name = Column(String)
+    app_type = Column(String, default="seo_blog") # "seo_blog" or "linkedin"
+    model_provider = Column(String, default="deepseek") # "deepseek", "google", "openai"
     status = Column(String, default="active")
     created_at = Column(DateTime, default=datetime.utcnow)
     
@@ -164,11 +166,15 @@ class GenerateRequest(BaseModel):
 class ThreadCreate(BaseModel):
     thread_id: str
     product_name: str
+    app_type: Optional[str] = "seo_blog"
+    model_provider: Optional[str] = "deepseek"
 
 class ThreadResponse(BaseModel):
     id: int
     thread_id: str
     product_name: str
+    app_type: str
+    model_provider: str
     status: str
     created_at: datetime
 
@@ -245,6 +251,8 @@ def create_user_thread(thread_in: ThreadCreate, current_user: User = Depends(get
         thread_id=thread_in.thread_id,
         user_id=current_user.id,
         product_name=thread_in.product_name,
+        app_type=thread_in.app_type,
+        model_provider=thread_in.model_provider,
         status="active"
     )
     db.add(db_thread)
@@ -348,7 +356,11 @@ class WorkflowStartRequest(BaseModel):
     language: str
     priority: str = "普通"
     user_revision_prompt: Optional[str] = None
-    model_provider: Optional[str] = "google"
+    model_provider: Optional[str] = "deepseek"
+    app_type: Optional[str] = "seo_blog"
+    # LinkedIn
+    linkedin_competitors: Optional[List[str]] = None
+    target_audience_persona: Optional[str] = None
 
 class WorkflowResumeRequest(BaseModel):
     thread_id: str
@@ -375,6 +387,9 @@ async def start_workflow(req: WorkflowStartRequest, current_user: User = Depends
         "priority": req.priority,
         "user_revision_prompt": req.user_revision_prompt,
         "model_provider": req.model_provider,
+        "app_type": req.app_type,
+        "linkedin_competitors": req.linkedin_competitors,
+        "target_audience_persona": req.target_audience_persona,
     }
     
     config = {"configurable": {"thread_id": req.thread_id}}

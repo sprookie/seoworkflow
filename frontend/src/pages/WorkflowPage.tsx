@@ -8,12 +8,18 @@ interface WorkflowInput {
   main_keyword: string;
   country: string;
   language: string;
+  app_type: 'seo_blog' | 'linkedin';
+  model_provider: 'deepseek' | 'google' | 'openai';
+  // LinkedIn Specific
+  linkedin_competitors?: string; // Comma separated
+  target_audience_persona?: string;
 }
 
 interface Thread {
   id: number;
   thread_id: string;
   product_name: string;
+  app_type?: string;
   status: string;
   created_at: string;
 }
@@ -27,6 +33,10 @@ const WorkflowPage: React.FC = () => {
     main_keyword: 'Smart Soil Tester',
     country: 'US',
     language: 'en',
+    app_type: 'seo_blog',
+    model_provider: 'deepseek',
+    linkedin_competitors: '',
+    target_audience_persona: 'Professional Gardeners, Agriculture Tech Enthusiasts'
   });
   
   const [loading, setLoading] = useState(false);
@@ -152,18 +162,27 @@ const WorkflowPage: React.FC = () => {
       // 1. Create Thread in DB (User's preferred method)
       await axios.post('/api/images/api/threads', {
         thread_id: threadId,
-        product_name: input.product_name
+        product_name: input.product_name,
+        app_type: input.app_type
       });
 
       // 2. Start Workflow via Backend (Async, don't await result to avoid blocking UI)
-      axios.post('/api/images/workflow/start', {
+      const payload: any = {
         thread_id: threadId,
         product_name: input.product_name,
         main_keyword: input.main_keyword,
         country: input.country,
         language: input.language,
-        model_provider: 'deepseek'
-      }).catch(err => console.error("Workflow start background error:", err));
+        model_provider: input.model_provider,
+        app_type: input.app_type
+      };
+
+      if (input.app_type === 'linkedin') {
+          payload.linkedin_competitors = input.linkedin_competitors ? input.linkedin_competitors.split(',').map(s => s.trim()) : [];
+          payload.target_audience_persona = input.target_audience_persona;
+      }
+
+      axios.post('/api/images/workflow/start', payload).catch(err => console.error("Workflow start background error:", err));
 
       // Immediate UI update
       await fetchThreads();
@@ -246,11 +265,12 @@ const WorkflowPage: React.FC = () => {
                   </button>
                 </div>
                 <div className="text-xs text-gray-500 mt-1 flex justify-between">
+                  <span>{t.app_type === 'linkedin' ? 'LinkedIn' : 'SEO Blog'}</span>
                   <span>{t.status}</span>
-                  <span>{new Date(t.created_at).toLocaleDateString()}</span>
                 </div>
-                <div className="text-xs text-gray-400 font-mono mt-1 truncate">
-                  ID: {t.thread_id.slice(0, 8)}...
+                <div className="text-xs text-gray-400 font-mono mt-1 truncate flex justify-between">
+                  <span>ID: {t.thread_id.slice(0, 8)}...</span>
+                  <span>{new Date(t.created_at).toLocaleDateString()}</span>
                 </div>
               </div>
             ))}
@@ -268,9 +288,62 @@ const WorkflowPage: React.FC = () => {
           
           {activeThreadId === 'new' ? (
             /* New Task Configuration */
-            <div className="bg-white p-8 rounded-xl shadow-sm border border-gray-100 max-w-2xl mx-auto w-full">
-              <h3 className="text-xl font-bold text-gray-800 mb-6">Configure New Generation Task</h3>
-              <div className="space-y-4">
+            <div className="flex-1 overflow-y-auto p-1">
+                <div className="bg-white p-8 rounded-xl shadow-sm border border-gray-100 max-w-2xl mx-auto w-full">
+                  <h3 className="text-xl font-bold text-gray-800 mb-6">Configure New Generation Task</h3>
+                  <div className="space-y-4">
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Application Scenario</label>
+                  <div className="grid grid-cols-2 gap-3">
+                    <button
+                      className={`flex items-center justify-center p-3 border rounded-lg transition-all ${
+                        input.app_type === 'seo_blog' 
+                          ? 'border-blue-500 bg-blue-50 text-blue-700 ring-1 ring-blue-500' 
+                          : 'border-gray-200 hover:border-gray-300 text-gray-600'
+                      }`}
+                      onClick={() => setInput({...input, app_type: 'seo_blog'})}
+                    >
+                      <span className="font-medium">SEO Blog Post</span>
+                    </button>
+                    <button
+                      className={`flex items-center justify-center p-3 border rounded-lg transition-all ${
+                        input.app_type === 'linkedin' 
+                          ? 'border-blue-500 bg-blue-50 text-blue-700 ring-1 ring-blue-500' 
+                          : 'border-gray-200 hover:border-gray-300 text-gray-600'
+                      }`}
+                      onClick={() => setInput({...input, app_type: 'linkedin'})}
+                    >
+                      <span className="font-medium">LinkedIn Smart Content</span>
+                    </button>
+                  </div>
+                </div>
+
+                {input.app_type === 'linkedin' && (
+                  <div className="p-4 bg-indigo-50 rounded-lg border border-indigo-100 space-y-4">
+                     <h4 className="text-sm font-semibold text-indigo-800">LinkedIn Strategy Inputs</h4>
+                     <div>
+                        <label className="block text-xs font-medium text-indigo-700 mb-1">Competitor URLs (Comma separated)</label>
+                        <input 
+                          type="text" 
+                          value={input.linkedin_competitors || ''}
+                          onChange={(e) => setInput({...input, linkedin_competitors: e.target.value})}
+                          placeholder="https://linkedin.com/company/comp1, ..."
+                          className="w-full px-3 py-2 border border-indigo-200 rounded-md focus:ring-2 focus:ring-indigo-500 outline-none text-sm"
+                        />
+                     </div>
+                     <div>
+                        <label className="block text-xs font-medium text-indigo-700 mb-1">Target Audience Persona</label>
+                        <textarea 
+                          value={input.target_audience_persona || ''}
+                          onChange={(e) => setInput({...input, target_audience_persona: e.target.value})}
+                          placeholder="e.g. CTOs in Manufacturing, looking for cost reduction..."
+                          rows={2}
+                          className="w-full px-3 py-2 border border-indigo-200 rounded-md focus:ring-2 focus:ring-indigo-500 outline-none text-sm resize-none"
+                        />
+                     </div>
+                  </div>
+                )}
+
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">Product Name</label>
                   <input 
@@ -312,6 +385,19 @@ const WorkflowPage: React.FC = () => {
                   </div>
                 </div>
 
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Model Provider</label>
+                  <select 
+                    value={input.model_provider}
+                    onChange={(e) => setInput({...input, model_provider: e.target.value as any})}
+                    className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 outline-none"
+                  >
+                    <option value="deepseek">DeepSeek</option>
+                    <option value="google">Google Gemini</option>
+                    <option value="openai">OpenAI</option>
+                  </select>
+                </div>
+
                 <button
                   onClick={handleCreateThread}
                   disabled={loading}
@@ -322,6 +408,7 @@ const WorkflowPage: React.FC = () => {
                   {loading ? <Loader2 className="animate-spin" /> : <Play size={18} />}
                   {loading ? 'Starting...' : 'Start Workflow'}
                 </button>
+              </div>
               </div>
             </div>
           ) : activeThreadId ? (

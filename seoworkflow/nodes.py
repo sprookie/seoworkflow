@@ -27,6 +27,14 @@ from seoworkflow.prompts import (
     USER_REVISION_PROMPT,
     PUBLISH_SYSTEM_PROMPT,
     PUBLISH_HUMAN_PROMPT_TEMPLATE,
+    LINKEDIN_STRATEGIC_RECON_PROMPT,
+    LINKEDIN_ASSET_CLASSIFICATION_PROMPT,
+    LINKEDIN_INDUSTRY_INSIGHT_PROMPT,
+    LINKEDIN_GENERATE_CANDIDATES_PROMPT,
+    LINKEDIN_SCORE_TOPICS_PROMPT,
+    LINKEDIN_GENERATE_BRIEF_PROMPT,
+    LINKEDIN_GENERATE_DRAFT_PROMPT,
+    LINKEDIN_OPTIMIZE_PROMPT,
 )
 
 
@@ -103,8 +111,10 @@ def parse_json_output(text: str) -> Any:
 
 async def n0_create_task(state: BlogState) -> BlogState:
     task_id = state.get("task_id") or str(uuid.uuid4())
-    provider = "google"
-    return {"task_id": task_id, "model_provider": provider, "logs": ["n0_博客任务创建"]}
+    print(f"[DEBUG] n0_create_task State Model Provider: {state.get('model_provider')}")
+    # Don't overwrite model_provider here if it exists in state
+    # Ensure it's passed from input
+    return {"task_id": task_id, "logs": ["n0_任务创建"]}
 
 
 async def n1_load_brand_profile(state: BlogState) -> BlogState:
@@ -113,7 +123,7 @@ async def n1_load_brand_profile(state: BlogState) -> BlogState:
     main_keyword = state.get("main_keyword") or ""
     
     brand = get_default_brand_profile(product_name, main_keyword, brand_in)
-    return {"brand_profile": brand, "logs": ["n1_品牌画像加载"]}
+    return {"brand_profile": brand, "logs": ["n1_品牌画像/素材加载"]}
 
 
 async def _get_client(runtime) -> LLMClient:
@@ -132,6 +142,7 @@ def _get_provider(state: BlogState, reasoner: bool = False) -> str:
     If base provider is deepseek, select chat or reasoner model.
     """
     base = state.get("model_provider", "deepseek")
+    print(f"[DEBUG] _get_provider input: {base}, reasoner: {reasoner}")
     if base.startswith("deepseek"):
         if reasoner:
             return "deepseek_reasoner"
@@ -139,7 +150,40 @@ def _get_provider(state: BlogState, reasoner: bool = False) -> str:
     return base
 
 
+def _get_language_instruction(state: BlogState) -> str:
+    lang = state.get("language", "en")
+    if lang == "zh":
+        return "请使用中文(Simplified Chinese)进行输出。"
+    return "Please output in English."
+
+
 async def n2_parse_product_and_keywords(state: BlogState, runtime) -> BlogState:
+    app_type = state.get("app_type", "seo_blog")
+    
+    # LinkedIn: N2 Content Intelligent Classification
+    if app_type == "linkedin":
+        if _has_value(state.get("asset_library")):
+             return {"logs": ["n2_内容智能分类(已完成)"]}
+        
+        client = await _get_client(runtime)
+        provider = _get_provider(state, reasoner=False)
+        
+        data = {
+            "internal_assets": state.get("brand_profile", {}), # Assuming brand profile contains assets
+            "task_card": state.get("product_info", {}) # Using product_info as task card
+        }
+        
+        raw_resp = await client.one_step_chat(
+            [{"role": "user", "content": f"{LINKEDIN_ASSET_CLASSIFICATION_PROMPT}\n\nInput Data:\n{json.dumps(data, ensure_ascii=False, default=str)}"}],
+            provider=provider
+        )
+        
+        info = parse_json_output(raw_resp)
+        assets = info.get("assets", []) if isinstance(info, dict) else []
+        
+        return {"asset_library": assets, "logs": ["n2_内容智能分类"]}
+
+    # SEO Blog: Parse Product Page
     if _has_value(state.get("product_info")):
         return {"logs": ["n2_产品关键词解析"]}
     client = await _get_client(runtime)
@@ -165,7 +209,46 @@ async def n2_parse_product_and_keywords(state: BlogState, runtime) -> BlogState:
     return {"product_info": info, "product_info_raw": raw_resp, "logs": ["n2_产品关键词解析"]}
 
 
-async def n3_fetch_industry_competitor_topics(state: BlogState) -> BlogState:
+async def n3_fetch_industry_competitor_topics(state: BlogState, runtime) -> BlogState:
+    app_type = state.get("app_type", "seo_blog")
+
+    if app_type == "linkedin":
+        # Combine N0-A (Strategic Recon) and N3 (Industry Insight)
+        client = await _get_client(runtime)
+        provider = _get_provider(state, reasoner=True)
+        
+        # Step 1: Strategic Recon (N0-A logic)
+        recon_data = {
+            "competitors": state.get("linkedin_competitors", []),
+            "keywords": state.get("main_keyword"),
+            "persona": state.get("target_audience_persona")
+        }
+        
+        recon_resp = await client.one_step_chat(
+             [{"role": "user", "content": f"{LINKEDIN_STRATEGIC_RECON_PROMPT}\n\nInput Data:\n{json.dumps(recon_data, ensure_ascii=False, default=str)}"}],
+             provider=provider
+        )
+        recon_json = parse_json_output(recon_resp)
+        
+        # Step 2: Industry Insight (N3 logic)
+        insight_data = {
+            "recon_map": recon_json,
+            "assets": state.get("asset_library", [])
+        }
+        
+        insight_resp = await client.one_step_chat(
+             [{"role": "user", "content": f"{LINKEDIN_INDUSTRY_INSIGHT_PROMPT}\n\nInput Data:\n{json.dumps(insight_data, ensure_ascii=False, default=str)}"}],
+             provider=provider
+        )
+        insight_json = parse_json_output(insight_resp)
+        
+        return {
+            "content_strategy_map": recon_json,
+            "competitor_insights": insight_json,
+            "logs": ["n3_行业洞察增强"]
+        }
+
+    # SEO Blog Logic
     keyword = state.get("main_keyword") or (state.get("product_info", {}).get("summary") or "")
     country = state.get("country") or ""
     language = state.get("language") or ""
@@ -179,16 +262,26 @@ async def n4_generate_candidates(state: BlogState, runtime) -> BlogState:
         return {"logs": ["n4_选题生成"]}
     client = await _get_client(runtime)
     provider = state.get("model_provider")
+    app_type = state.get("app_type", "seo_blog")
     
-    data = {
-        "brand": state.get("brand_profile", {}),
-        "product": state.get("product_info", {}),
-        "product_raw": state.get("product_info_raw"),
-        "topics": state.get("topic_pool", {})
-    }
+    if app_type == "linkedin":
+        data = {
+            "insight_brief": state.get("competitor_insights", {}),
+            "assets": state.get("asset_library", [])
+        }
+        prompt = LINKEDIN_GENERATE_CANDIDATES_PROMPT
+    else:
+        data = {
+            "brand": state.get("brand_profile", {}),
+            "product": state.get("product_info", {}),
+            "product_raw": state.get("product_info_raw"),
+            "topics": state.get("topic_pool", {})
+        }
+        prompt = GENERATE_CANDIDATES_PROMPT
     
+    lang_inst = _get_language_instruction(state)
     raw_resp = await client.one_step_chat(
-        [{"role": "user", "content": f"{GENERATE_CANDIDATES_PROMPT}\n\nInput Data:\n{json.dumps(data, ensure_ascii=False, default=str)}"}],
+        [{"role": "user", "content": f"{prompt}\n\n{lang_inst}\n\nInput Data:\n{json.dumps(data, ensure_ascii=False, default=str)}"}],
         provider=_resolve_provider(provider, require_reasoning=True)
     )
     
@@ -207,15 +300,21 @@ async def n5_score_topics(state: BlogState, runtime) -> BlogState:
         return {"logs": ["n5_选题评估打分与确认"]}
     client = await _get_client(runtime)
     provider = state.get("model_provider")
+    app_type = state.get("app_type", "seo_blog")
     
-    data = {
-        "items": state.get("candidate_topics", []),
-        "brand_profile": state.get("brand_profile", {}),
-        "scoring_criteria": get_scoring_criteria()
-    }
+    if app_type == "linkedin":
+        data = {"items": state.get("candidate_topics", [])}
+        prompt = LINKEDIN_SCORE_TOPICS_PROMPT
+    else:
+        data = {
+            "items": state.get("candidate_topics", []),
+            "brand_profile": state.get("brand_profile", {}),
+            "scoring_criteria": get_scoring_criteria()
+        }
+        prompt = SCORE_TOPICS_PROMPT
     
     raw_resp = await client.one_step_chat(
-        [{"role": "user", "content": f"{SCORE_TOPICS_PROMPT}\n\nInput Data:\n{json.dumps(data, ensure_ascii=False, default=str)}"}],
+        [{"role": "user", "content": f"{prompt}\n\nInput Data:\n{json.dumps(data, ensure_ascii=False, default=str)}"}],
         provider=_resolve_provider(provider, require_reasoning=True)
     )
     
@@ -227,6 +326,10 @@ async def n5_score_topics(state: BlogState, runtime) -> BlogState:
         scored = parsed.get("items", [])
         final_topic = parsed.get("final_topic", {})
         
+        # For LinkedIn, if final_topic is not explicit, take the first top item
+        if not final_topic and scored:
+             final_topic = scored[0]
+
     return {
         "scored_topics": scored, 
         "final_topic": final_topic, 
@@ -238,22 +341,31 @@ async def n5_score_topics(state: BlogState, runtime) -> BlogState:
 
 async def n7_generate_brief(state: BlogState, runtime) -> BlogState:
     if _has_value(state.get("brief")):
-        return {"logs": ["n7_SEO写作Brief生成"]}
+        return {"logs": ["n7_写作Brief生成"]}
     client = await _get_client(runtime)
     provider = state.get("model_provider")
+    app_type = state.get("app_type", "seo_blog")
     
     data = {
         "final_topic": state.get("final_topic"),
-        "main_keyword": state.get("main_keyword"),
         "brand_profile": state.get("brand_profile", {}),
         "product_info": state.get("product_info"),
-        "product_applications": state.get("product_applications"),
-        "product_highlights": state.get("product_highlights"),
-        "product_primary_countries": state.get("product_primary_countries"),
     }
     
+    if app_type == "linkedin":
+        prompt = LINKEDIN_GENERATE_BRIEF_PROMPT
+    else:
+        data.update({
+             "main_keyword": state.get("main_keyword"),
+             "product_applications": state.get("product_applications"),
+             "product_highlights": state.get("product_highlights"),
+             "product_primary_countries": state.get("product_primary_countries"),
+        })
+        prompt = GENERATE_BRIEF_PROMPT
+    
+    lang_inst = _get_language_instruction(state)
     raw_resp = await client.one_step_chat(
-        [{"role": "user", "content": f"{GENERATE_BRIEF_PROMPT}\n\nInput Data:\n{json.dumps(data, ensure_ascii=False, default=str)}"}],
+        [{"role": "user", "content": f"{prompt}\n\n{lang_inst}\n\nInput Data:\n{json.dumps(data, ensure_ascii=False, default=str)}"}],
         provider=_resolve_provider(provider, require_reasoning=True)
     )
     
@@ -261,37 +373,49 @@ async def n7_generate_brief(state: BlogState, runtime) -> BlogState:
     if not isinstance(brief, dict):
         brief = {}
         
-    return {"brief": brief, "brief_raw": raw_resp, "logs": ["n7_SEO写作Brief生成"]}
-
+    return {"brief": brief, "brief_raw": raw_resp, "logs": ["n7_写作Brief生成"]}
 
 
 async def n8_generate_draft(state: BlogState, runtime) -> BlogState:
     if _has_value(state.get("draft_en")):
-        return {"logs": ["n8_AI博客初稿生成"]}
+        return {"logs": ["n8_AI初稿生成"]}
     client = await _get_client(runtime)
     provider = state.get("model_provider")
+    app_type = state.get("app_type", "seo_blog")
     
     brief = state.get("brief", {}) or state.get("brief_raw", {})
     brand_profile = state.get("brand_profile", {})
     product_info = state.get("product_info", {})
-    reference_articles = get_reference_articles() if state.get("use_reference", True) else []
-
+    
     data = {
         "brief": brief,
         "brand_profile": brand_profile,
         "product_info": product_info,
-        "reference_articles": reference_articles
     }
+
+    if app_type == "linkedin":
+        prompt = LINKEDIN_GENERATE_DRAFT_PROMPT
+        # Note: LinkedIn prompt returns JSON, not Markdown directly in the prompt I wrote?
+        # Let's check prompt again. Yes, it returns JSON with draft_content.
+    else:
+        reference_articles = get_reference_articles() if state.get("use_reference", True) else []
+        data["reference_articles"] = reference_articles
+        prompt = GENERATE_DRAFT_EN_PROMPT
     
+    lang_inst = _get_language_instruction(state)
     raw_resp = await client.one_step_chat(
-        [{"role": "user", "content": f"{GENERATE_DRAFT_EN_PROMPT}\n\nInput Data:\n{json.dumps(data, ensure_ascii=False, default=str)}"}],
+        [{"role": "user", "content": f"{prompt}\n\n{lang_inst}\n\nInput Data:\n{json.dumps(data, ensure_ascii=False, default=str)}"}],
         provider=provider
     )
     
-    # We expect raw markdown now, not JSON
     content_md = raw_resp
+    if app_type == "linkedin":
+        parsed = parse_json_output(raw_resp)
+        if isinstance(parsed, dict):
+            content_md = parsed.get("draft_content", raw_resp)
+            # You might want to save visual_requirements somewhere too
     
-    return {"draft_en": content_md, "draft_en_raw": raw_resp, "logs": ["n8_AI博客初稿生成"]}
+    return {"draft_en": content_md, "draft_en_raw": raw_resp, "logs": ["n8_AI初稿生成"]}
 
 
 async def n8b_generate_draft_zh(state: BlogState, runtime) -> BlogState:
@@ -322,37 +446,53 @@ async def n9_self_check_and_optimize(state: BlogState, runtime) -> BlogState:
         return {"logs": ["n9_AI自检二次优化"]}
     client = await _get_client(runtime)
     provider = state.get("model_provider")
+    app_type = state.get("app_type", "seo_blog")
     
     lang_pref = (state.get("language") or "").lower()
     use_zh = "zh" in lang_pref
     draft = (state.get("draft_zh") if use_zh else state.get("draft_en")) or ""
     brand_profile = state.get("brand_profile", {})
     
-    check_criteria = get_check_criteria() if state.get("use_check_criteria", True) else []
-    reference_articles = get_reference_articles() if state.get("use_reference", True) else []
-    
-    # 1. Article Optimization Module
-    data_optimize = {
-        "draft": draft,
-        "brand_profile": brand_profile,
-        "check_criteria": check_criteria,
-        "reference_articles": reference_articles
-    }
-    
-    optimized_draft = await client.one_step_chat(
-        [{"role": "user", "content": f"{ARTICLE_OPTIMIZATION_PROMPT}\n\nInput Data:\n{json.dumps(data_optimize, ensure_ascii=False, default=str)}"}],
-        provider=_resolve_provider(provider, require_reasoning=False)
-    )
-    
-    # 2. AI Paraphrasing & Refactoring Module
-    data_paraphrase = {
-        "draft": optimized_draft
-    }
-    
-    final_draft = await client.one_step_chat(
-        [{"role": "user", "content": f"{AI_PARAPHRASING_PROMPT}\n\nInput Data:\n{json.dumps(data_paraphrase, ensure_ascii=False, default=str)}"}],
-        provider=_resolve_provider(provider, require_reasoning=True)
-    )
+    if app_type == "linkedin":
+        data_optimize = {
+            "draft": draft,
+            "brand_profile": brand_profile
+        }
+        lang_inst = _get_language_instruction(state)
+        optimized_draft = await client.one_step_chat(
+            [{"role": "user", "content": f"{LINKEDIN_OPTIMIZE_PROMPT}\n\n{lang_inst}\n\nInput Data:\n{json.dumps(data_optimize, ensure_ascii=False, default=str)}"}],
+            provider=_resolve_provider(provider, require_reasoning=False)
+        )
+        # LinkedIn doesn't need the second paraphrase step for AI detection avoidance typically, 
+        # or we can skip it for now.
+        final_draft = optimized_draft
+    else:
+        check_criteria = get_check_criteria() if state.get("use_check_criteria", True) else []
+        reference_articles = get_reference_articles() if state.get("use_reference", True) else []
+        
+        # 1. Article Optimization Module
+        data_optimize = {
+            "draft": draft,
+            "brand_profile": brand_profile,
+            "check_criteria": check_criteria,
+            "reference_articles": reference_articles
+        }
+        
+        lang_inst = _get_language_instruction(state)
+        optimized_draft = await client.one_step_chat(
+            [{"role": "user", "content": f"{ARTICLE_OPTIMIZATION_PROMPT}\n\n{lang_inst}\n\nInput Data:\n{json.dumps(data_optimize, ensure_ascii=False, default=str)}"}],
+            provider=_resolve_provider(provider, require_reasoning=False)
+        )
+        
+        # 2. AI Paraphrasing & Refactoring Module
+        data_paraphrase = {
+            "draft": optimized_draft
+        }
+        
+        final_draft = await client.one_step_chat(
+            [{"role": "user", "content": f"{AI_PARAPHRASING_PROMPT}\n\n{lang_inst}\n\nInput Data:\n{json.dumps(data_paraphrase, ensure_ascii=False, default=str)}"}],
+            provider=_resolve_provider(provider, require_reasoning=True)
+        )
 
     return {
         "draft_v2": final_draft,
