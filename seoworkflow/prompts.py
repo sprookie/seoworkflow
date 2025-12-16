@@ -201,3 +201,14 @@ LINKEDIN_OPTIMIZE_PROMPT = """你是一名LinkedIn内容优化师。
 5. 优化 CTA 清晰度。
 直接输出优化后的文案内容 (Markdown)，不要包含JSON包装。"""
 
+# n9c_auto_generate_images
+ANALYZE_IMAGES_PROMPT = """你是一名资深内容视觉总监。
+请分析这篇博客文章，构思 1-3 张配图的提示词。
+这些图片应该有助于说明文章的核心观点，或者增加文章的吸引力。
+输出一个JSON数组，每个元素是一个字符串（即英文Image Prompt）。
+提示词要求：
+1. 英文描述，画面感强。
+2. 包含风格描述（如 "photorealistic", "illustration style", "minimalist" 等，需符合品牌调性）。
+3. 避免包含文字（unless specifically needed for diagrams）。
+仅返回JSON数组。"""
+

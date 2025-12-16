@@ -361,6 +361,8 @@ class WorkflowStartRequest(BaseModel):
     # LinkedIn
     linkedin_competitors: Optional[List[str]] = None
     target_audience_persona: Optional[str] = None
+    # Auto Image
+    auto_generate_images: bool = False
 
 class WorkflowResumeRequest(BaseModel):
     thread_id: str
@@ -390,6 +392,7 @@ async def start_workflow(req: WorkflowStartRequest, current_user: User = Depends
         "app_type": req.app_type,
         "linkedin_competitors": req.linkedin_competitors,
         "target_audience_persona": req.target_audience_persona,
+        "auto_generate_images": req.auto_generate_images,
     }
     
     config = {"configurable": {"thread_id": req.thread_id}}

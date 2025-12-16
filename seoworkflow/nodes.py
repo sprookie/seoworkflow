@@ -528,6 +528,79 @@ async def n9b_user_prompt_revision(state: BlogState, runtime) -> BlogState:
     return {"draft_v3": raw_resp, "logs": ["n9b_用户提示二次修改"]}
 
 
+async def n9c_auto_generate_images(state: BlogState, runtime) -> BlogState:
+    if not state.get("auto_generate_images"):
+        return {"logs": ["n9c_自动配图(跳过)"]}
+    
+    if _has_value(state.get("generated_images")):
+        return {"logs": ["n9c_自动配图(已完成)"]}
+
+    from seoworkflow.utils.image_gen import generate_image
+    from seoworkflow.prompts import ANALYZE_IMAGES_PROMPT
+    import os
+
+    client = await _get_client(runtime)
+    provider = state.get("model_provider")
+    
+    # 1. Analyze draft to get prompts
+    current_draft = state.get("draft_v3") or state.get("draft_v2") or state.get("draft_zh") or state.get("draft_en")
+    
+    # Simple truncate to avoid context limit if draft is huge
+    draft_sample = current_draft[:10000] 
+    
+    raw_resp = await client.one_step_chat(
+        [{"role": "user", "content": f"{ANALYZE_IMAGES_PROMPT}\n\nDraft Content (Partial):\n{draft_sample}"}],
+        provider=_resolve_provider(provider, require_reasoning=False)
+    )
+    
+    prompts = parse_json_output(raw_resp)
+    if not isinstance(prompts, list):
+        prompts = []
+    
+    # Limit to 3 images max
+    prompts = prompts[:3]
+    
+    generated_paths = []
+    
+    # Get API Key for Image Gen (Using Google or OpenAI key from env, but image_gen.py uses OpenRouter usually)
+    # seoworkflow/utils/image_gen.py uses "api_key" param.
+    # In backend_server.py, API_KEY is loaded from GOOGLE_API_KEY.
+    # Let's try to get a key.
+    api_key = os.getenv("GOOGLE_API_KEY") or os.getenv("OPENAI_API_KEY")
+    
+    if not api_key:
+         print("[ERROR] No API Key found for image generation")
+         return {"logs": ["n9c_自动配图(失败:无Key)"]}
+
+    # 2. Generate images
+    for i, p in enumerate(prompts):
+        try:
+            # We need a unique prefix
+            t_id = state.get("task_id", "unk").replace("-", "")[:8]
+            # Output dir: seoworkflow/generated_images is not standard, usually backend uses ./
+            # backend_server.py uses GENERATED_DIR = "."
+            # image_gen.py saves to output_prefix + index + ext
+            
+            # Let's assume we run from root
+            prefix = f"generated_img_{t_id}_{i}"
+            
+            paths = generate_image(
+                prompt=p,
+                api_key=api_key,
+                output_prefix=prefix
+            )
+            if paths:
+                generated_paths.extend(paths)
+        except Exception as e:
+            print(f"[ERROR] Image gen failed for prompt '{p}': {e}")
+            
+    return {
+        "image_prompts": prompts,
+        "generated_images": generated_paths,
+        "logs": ["n9c_自动配图"]
+    }
+
+
 async def n10_human_edit_and_confirm(state: BlogState) -> BlogState:
     current_draft = state.get("draft_v3") or state.get("draft_v2") or state.get("draft_zh") or state.get("draft_en")
     

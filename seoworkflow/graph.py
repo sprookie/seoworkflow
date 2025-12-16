@@ -14,6 +14,7 @@ from seoworkflow.nodes import (
     n8b_generate_draft_zh,
     n9_self_check_and_optimize,
     n9b_user_prompt_revision,
+    n9c_auto_generate_images,
     n10_human_edit_and_confirm,
     n11_publish_and_archive,
 )
@@ -31,6 +32,7 @@ workflow.add_node("n8_AI博客初稿生成", n8_generate_draft)
 workflow.add_node("n8b_中文草稿生成", n8b_generate_draft_zh)
 workflow.add_node("n9_AI自检二次优化", n9_self_check_and_optimize)
 workflow.add_node("n9b_用户提示二次修改", n9b_user_prompt_revision)
+workflow.add_node("n9c_自动配图", n9c_auto_generate_images)
 workflow.add_node("n10_人工编辑客户确认", n10_human_edit_and_confirm)
 workflow.add_node("n11_发布归档", n11_publish_and_archive)
 
@@ -60,7 +62,8 @@ workflow.add_conditional_edges(
 workflow.add_edge("n8_AI博客初稿生成", "n9_AI自检二次优化")
 workflow.add_edge("n8b_中文草稿生成", "n9_AI自检二次优化")
 workflow.add_edge("n9_AI自检二次优化", "n9b_用户提示二次修改")
-workflow.add_edge("n9b_用户提示二次修改", "n10_人工编辑客户确认")
+workflow.add_edge("n9b_用户提示二次修改", "n9c_自动配图")
+workflow.add_edge("n9c_自动配图", "n10_人工编辑客户确认")
 workflow.add_edge("n10_人工编辑客户确认", "n11_发布归档")
 workflow.add_edge("n11_发布归档", END)
 

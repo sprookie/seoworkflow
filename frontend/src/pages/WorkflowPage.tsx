@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
-import { Play, Loader2, FileText, CheckCircle, Plus, Trash2, RefreshCw } from 'lucide-react';
+import { Play, Loader2, FileText, CheckCircle, Plus, Trash2, RefreshCw, Wand2, Image as ImageIcon, Download, Edit2, X, Upload } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
 interface WorkflowInput {
@@ -13,6 +13,8 @@ interface WorkflowInput {
   // LinkedIn Specific
   linkedin_competitors?: string; // Comma separated
   target_audience_persona?: string;
+  // Image Generation
+  auto_generate_images: boolean;
 }
 
 interface Thread {
@@ -36,7 +38,8 @@ const WorkflowPage: React.FC = () => {
     app_type: 'seo_blog',
     model_provider: 'deepseek',
     linkedin_competitors: '',
-    target_audience_persona: 'Professional Gardeners, Agriculture Tech Enthusiasts'
+    target_audience_persona: 'Professional Gardeners, Agriculture Tech Enthusiasts',
+    auto_generate_images: false
   });
   
   const [loading, setLoading] = useState(false);
@@ -46,6 +49,43 @@ const WorkflowPage: React.FC = () => {
   const [editedArticle, setEditedArticle] = useState<string>("");
   const [hasLoadedDraft, setHasLoadedDraft] = useState(false);
   const [pollIntervalId, setPollIntervalId] = useState<any>(null);
+
+  // Image Studio State
+  const [imagePrompt, setImagePrompt] = useState('');
+  const [selectedImageForEdit, setSelectedImageForEdit] = useState<string | null>(null);
+  const [isGeneratingImage, setIsGeneratingImage] = useState(false);
+  const [localImages, setLocalImages] = useState<string[]>([]);
+
+  // Helper to get image URL
+  const getImageUrl = (path: string) => {
+    const filename = path.split(/[\\/]/).pop();
+    return `/api/images/image/${filename}`;
+  };
+
+  const handleImageGenerate = async () => {
+    if (!imagePrompt) return;
+    setIsGeneratingImage(true);
+    try {
+        const inputs = [];
+        if (selectedImageForEdit) {
+            inputs.push(selectedImageForEdit);
+        }
+        
+        const res = await axios.post('/api/images/generate', {
+            prompt: imagePrompt,
+            input_images: inputs,
+            model_name: "google/gemini-3-pro-image-preview"
+        });
+        
+        const newImages = res.data.images;
+        setLocalImages(prev => [...newImages, ...prev]);
+    } catch (err: any) {
+        console.error("Image generation failed", err);
+        alert(`Generation failed: ${err.response?.data?.detail || err.message}`);
+    } finally {
+        setIsGeneratingImage(false);
+    }
+  };
   
   // Markdown Editor Component (Simple Version)
   // Defined outside component or memoized to prevent re-renders losing focus
@@ -174,7 +214,8 @@ const WorkflowPage: React.FC = () => {
         country: input.country,
         language: input.language,
         model_provider: input.model_provider,
-        app_type: input.app_type
+        app_type: input.app_type,
+        auto_generate_images: input.auto_generate_images
       };
 
       if (input.app_type === 'linkedin') {
@@ -221,23 +262,23 @@ const WorkflowPage: React.FC = () => {
   };
 
   return (
-    <div className="max-w-7xl mx-auto h-[calc(100vh-6rem)] flex flex-col">
-      <div className="mb-6 flex justify-between items-center">
+    <div className="max-w-7xl mx-auto min-h-screen flex flex-col pb-20">
+      <div className="mb-6 flex justify-between items-center pt-6 sticky top-0 bg-white/90 backdrop-blur-sm z-10 px-4 py-4 border-b border-transparent">
         <div>
           <h2 className="text-2xl font-bold text-gray-800">SEO Blog Generation Workflow</h2>
           <p className="text-gray-500">Manage concurrent content generation tasks</p>
         </div>
         <button 
           onClick={() => setActiveThreadId('new')}
-          className="bg-blue-600 text-white px-4 py-2 rounded-lg flex items-center gap-2 hover:bg-blue-700"
+          className="bg-blue-600 text-white px-4 py-2 rounded-lg flex items-center gap-2 hover:bg-blue-700 shadow-sm"
         >
           <Plus size={18} /> New Task
         </button>
       </div>
 
-      <div className="flex-1 grid grid-cols-12 gap-6 min-h-0">
-        {/* Sidebar: Threads List */}
-        <div className="col-span-3 bg-white rounded-xl shadow-sm border border-gray-100 flex flex-col overflow-hidden">
+      <div className="flex-1 grid grid-cols-12 gap-8 relative px-4">
+        {/* Sidebar: Threads List (Sticky) */}
+        <div className="col-span-3 sticky top-24 self-start max-h-[calc(100vh-8rem)] bg-white rounded-xl shadow-sm border border-gray-100 flex flex-col overflow-hidden">
           <div className="p-4 border-b bg-gray-50 font-medium text-gray-700 flex justify-between items-center">
             <span>Tasks ({threads.length})</span>
             <button onClick={fetchThreads} className="text-gray-500 hover:text-blue-600">
@@ -284,12 +325,11 @@ const WorkflowPage: React.FC = () => {
         </div>
 
         {/* Main Content */}
-        <div className="col-span-9 flex flex-col gap-6 overflow-hidden">
+        <div className="col-span-9 flex flex-col gap-8">
           
           {activeThreadId === 'new' ? (
             /* New Task Configuration */
-            <div className="flex-1 overflow-y-auto p-1">
-                <div className="bg-white p-8 rounded-xl shadow-sm border border-gray-100 max-w-2xl mx-auto w-full">
+            <div className="bg-white p-8 rounded-xl shadow-sm border border-gray-100 max-w-2xl mx-auto w-full">
                   <h3 className="text-xl font-bold text-gray-800 mb-6">Configure New Generation Task</h3>
                   <div className="space-y-4">
                 <div>
@@ -378,10 +418,7 @@ const WorkflowPage: React.FC = () => {
                       value={input.language}
                       onChange={(e) => setInput({...input, language: e.target.value})}
                       className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 outline-none"
-                    >
-                      <option value="en">English</option>
-                      <option value="zh">Chinese</option>
-                    </select>
+                    />
                   </div>
                 </div>
 
@@ -398,6 +435,21 @@ const WorkflowPage: React.FC = () => {
                   </select>
                 </div>
 
+                <div>
+                  <label className="flex items-center gap-2 cursor-pointer p-3 border rounded-lg hover:bg-gray-50 transition-colors">
+                    <input 
+                      type="checkbox"
+                      checked={input.auto_generate_images}
+                      onChange={(e) => setInput({...input, auto_generate_images: e.target.checked})}
+                      className="w-4 h-4 text-blue-600 rounded focus:ring-blue-500"
+                    />
+                    <div>
+                        <span className="block text-sm font-medium text-gray-800">Generate Images Automatically</span>
+                        <span className="block text-xs text-gray-500">AI will analyze content and generate matching illustrations</span>
+                    </div>
+                  </label>
+                </div>
+
                 <button
                   onClick={handleCreateThread}
                   disabled={loading}
@@ -409,107 +461,205 @@ const WorkflowPage: React.FC = () => {
                   {loading ? 'Starting...' : 'Start Workflow'}
                 </button>
               </div>
-              </div>
             </div>
           ) : activeThreadId ? (
             /* Active Thread View */
-            <div className="flex-1 grid grid-cols-2 gap-6 min-h-0">
-               {/* Logs Panel */}
-               <div className="bg-white rounded-xl shadow-sm border border-gray-100 flex flex-col overflow-hidden">
-                 <div className="p-4 border-b bg-gray-50 font-medium text-gray-700">Execution Logs</div>
-                 <div className="flex-1 bg-gray-900 p-4 overflow-y-auto font-mono text-sm text-green-400">
-                   {logs.length > 0 ? (
-                     logs.map((log, i) => (
-                       <div key={i} className="mb-1 border-l-2 border-green-700 pl-2">
-                         <span className="text-gray-500 text-xs mr-2">[{i+1}]</span>
-                         {log}
-                       </div>
-                     ))
-                   ) : (
-                     <div className="text-gray-500 italic">Waiting for logs... (Task might be queuing or starting)</div>
-                   )}
-                   {/* Auto-scroll anchor */}
-                   <div />
-                 </div>
-               </div>
+            <div className="space-y-8">
+               
+               <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
+                   {/* Logs Panel */}
+                   <div className="bg-white rounded-xl shadow-sm border border-gray-100 flex flex-col h-[600px]">
+                     <div className="p-4 border-b bg-gray-50 font-medium text-gray-700">Execution Logs</div>
+                     <div className="flex-1 bg-gray-900 p-4 overflow-y-auto font-mono text-sm text-green-400">
+                       {logs.length > 0 ? (
+                         logs.map((log, i) => (
+                           <div key={i} className="mb-1 border-l-2 border-green-700 pl-2">
+                             <span className="text-gray-500 text-xs mr-2">[{i+1}]</span>
+                             {log}
+                           </div>
+                         ))
+                       ) : (
+                         <div className="text-gray-500 italic">Waiting for logs... (Task might be queuing or starting)</div>
+                       )}
+                       {/* Auto-scroll anchor */}
+                       <div />
+                     </div>
+                   </div>
 
-               {/* Result Panel */}
-               <div className="bg-white rounded-xl shadow-sm border border-gray-100 flex flex-col overflow-hidden">
-                 <div className="p-4 border-b bg-gray-50 font-medium text-gray-700 flex justify-between items-center">
-                   <span>Final Result</span>
-                   {result && <CheckCircle className="text-green-500 w-5 h-5" />}
-                 </div>
-                 <div className="flex-1 p-6 overflow-y-auto h-full flex flex-col">
-                    {interrupt ? (
-                       <div className="h-full flex flex-col">
-                           <div className="bg-yellow-50 border border-yellow-200 p-4 rounded-lg mb-4 text-yellow-800 text-sm flex items-start gap-2">
-                               <div className="mt-0.5">⚠️</div>
-                               <div>
-                                   <div className="font-bold">Human Review Required</div>
-                                   <div>{interrupt.msg || "Please review and edit the draft below before proceeding."}</div>
+                   {/* Result Panel */}
+                   <div className="bg-white rounded-xl shadow-sm border border-gray-100 flex flex-col min-h-[600px]">
+                     <div className="p-4 border-b bg-gray-50 font-medium text-gray-700 flex justify-between items-center">
+                       <span>Final Result</span>
+                       {result && <CheckCircle className="text-green-500 w-5 h-5" />}
+                     </div>
+                     <div className="flex-1 p-6 flex flex-col">
+                        {interrupt ? (
+                           <div className="flex flex-col gap-4">
+                               <div className="bg-yellow-50 border border-yellow-200 p-4 rounded-lg text-yellow-800 text-sm flex items-start gap-2">
+                                   <div className="mt-0.5">⚠️</div>
+                                   <div>
+                                       <div className="font-bold">Human Review Required</div>
+                                       <div>{interrupt.msg || "Please review and edit the draft below before proceeding."}</div>
+                                   </div>
+                               </div>
+                               
+                               <div className="h-[500px]">
+                                   <MarkdownEditor
+                                       value={editedArticle}
+                                       onChange={setEditedArticle}
+                                       placeholder="Edit article here..."
+                                   />
+                               </div>
+
+                               <div className="flex justify-end gap-3">
+                                   <button
+                                       onClick={handleResume}
+                                       className="bg-green-600 text-white px-6 py-2 rounded-lg hover:bg-green-700 transition-colors font-medium flex items-center gap-2 shadow-sm"
+                                   >
+                                       <CheckCircle size={18} />
+                                       Confirm & Publish
+                                   </button>
                                </div>
                            </div>
-                           
-                           <div className="flex-1 min-h-0 mb-4">
-                               <MarkdownEditor
-                                   value={editedArticle}
-                                   onChange={setEditedArticle}
-                                   placeholder="Edit article here..."
-                               />
+                        ) : result ? (
+                          <div className="space-y-6">
+                            {result.final_topic && (
+                              <div className="p-4 bg-blue-50 rounded-lg border border-blue-100">
+                                <span className="text-xs font-bold text-blue-600 uppercase">Topic</span>
+                                <h3 className="font-bold text-gray-900 mt-1 text-lg">{result.final_topic.title}</h3>
+                              </div>
+                            )}
+                            
+                            {result.final_article && (
+                              <div className="flex flex-col h-[600px]">
+                                  <h4 className="font-bold text-gray-700 mb-2">Final Article</h4>
+                                  <div className="flex-1">
+                                       <MarkdownEditor
+                                           value={typeof result.final_article === 'string' ? result.final_article : JSON.stringify(result.final_article, null, 2)}
+                                           onChange={() => {}} 
+                                           placeholder="Final result"
+                                       />
+                                  </div>
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="h-full flex flex-col items-center justify-center text-gray-400 py-12">
+                            <FileText size={48} className="mb-4 opacity-20" />
+                            <p>Result will appear here when complete</p>
+                          </div>
+                        )}
+                     </div>
+                   </div>
+               </div>
+               
+               {/* Image Preview & Editing Section */}
+               {(result?.generated_images?.length > 0 || localImages.length > 0 || result) && (
+                   <div className="bg-white rounded-xl shadow-sm border border-gray-100 flex flex-col overflow-hidden">
+                       <div className="p-6 border-b bg-gray-50 flex justify-between items-center">
+                           <div>
+                               <h3 className="text-lg font-bold text-gray-800 flex items-center gap-2">
+                                   <Wand2 className="text-purple-600" size={20} /> 
+                                   Image Preview & Studio
+                               </h3>
+                               <p className="text-sm text-gray-500">Fine-tune generated images or create new ones</p>
                            </div>
-
-                           <div className="flex justify-end gap-3">
+                           <span className="text-xs font-mono bg-purple-100 text-purple-700 px-2 py-1 rounded">
+                               {localImages.length + (result?.generated_images?.length || 0)} images
+                           </span>
+                       </div>
+                       
+                       <div className="p-6 grid grid-cols-1 lg:grid-cols-3 gap-8">
+                           {/* Editor Controls */}
+                           <div className="lg:col-span-1 space-y-4">
+                               {selectedImageForEdit && (
+                                   <div className="p-3 bg-purple-50 rounded-lg border border-purple-100 relative group">
+                                       <div className="flex items-center justify-between mb-2">
+                                           <span className="text-xs font-bold text-purple-700 uppercase">Refining Image</span>
+                                           <button 
+                                               onClick={() => setSelectedImageForEdit(null)}
+                                               className="p-1 hover:bg-purple-200 rounded-full transition-colors"
+                                           >
+                                               <X size={14} className="text-purple-700" />
+                                           </button>
+                                       </div>
+                                       <img 
+                                           src={getImageUrl(selectedImageForEdit)} 
+                                           alt="Refining" 
+                                           className="w-full h-32 object-cover rounded-md border border-purple-200"
+                                       />
+                                   </div>
+                               )}
+                               
+                               <div>
+                                   <label className="block text-sm font-medium text-gray-700 mb-2">Image Prompt</label>
+                                   <textarea
+                                       value={imagePrompt}
+                                       onChange={(e) => setImagePrompt(e.target.value)}
+                                       placeholder="Describe the image you want to generate..."
+                                       className="w-full h-32 px-4 py-3 border rounded-lg focus:ring-2 focus:ring-purple-500 outline-none resize-none text-sm"
+                                   />
+                               </div>
+                               
                                <button
-                                   onClick={handleResume}
-                                   className="bg-green-600 text-white px-6 py-2 rounded-lg hover:bg-green-700 transition-colors font-medium flex items-center gap-2 shadow-sm"
+                                   onClick={handleImageGenerate}
+                                   disabled={isGeneratingImage || !imagePrompt}
+                                   className={`w-full flex items-center justify-center gap-2 py-3 rounded-lg text-white font-bold shadow-md transition-all ${
+                                       isGeneratingImage 
+                                         ? 'bg-purple-400 cursor-not-allowed' 
+                                         : 'bg-gradient-to-r from-purple-600 to-blue-600 hover:from-purple-700 hover:to-blue-700'
+                                   }`}
                                >
-                                   <CheckCircle size={18} />
-                                   Confirm & Publish
+                                   {isGeneratingImage ? <Loader2 className="animate-spin" size={18} /> : <Wand2 size={18} />}
+                                   {isGeneratingImage ? 'Generating...' : 'Generate / Refine'}
                                </button>
                            </div>
-                       </div>
-                    ) : result ? (
-                      <div className="space-y-6 h-full flex flex-col">
-                        {result.final_topic && (
-                          <div className="p-4 bg-blue-50 rounded-lg border border-blue-100 shrink-0">
-                            <span className="text-xs font-bold text-blue-600 uppercase">Topic</span>
-                            <h3 className="font-bold text-gray-900 mt-1 text-lg">{result.final_topic.title}</h3>
-                          </div>
-                        )}
-                        
-                        {result.final_article && (
-                          <div className="flex-1 min-h-0 flex flex-col">
-                              <h4 className="font-bold text-gray-700 mb-2 shrink-0">Final Article</h4>
-                              <div className="flex-1 min-h-0">
-                                   <MarkdownEditor
-                                       value={typeof result.final_article === 'string' ? result.final_article : JSON.stringify(result.final_article, null, 2)}
-                                       onChange={() => {}} // Read-only for now, or could allow local edits
-                                       placeholder="Final result"
-                                   />
-                              </div>
-                          </div>
-                        )}
 
-                        {/* Generated Images Display inside Workflow */}
-                         {result.generated_images && result.generated_images.length > 0 && (
-                            <div className="shrink-0">
-                               <h4 className="font-bold text-gray-700 mb-2">Generated Assets</h4>
-                               <div className="grid grid-cols-2 gap-4">
-                                  {result.generated_images.map((img: string, idx: number) => (
-                                     <img key={idx} src={`/api/images/image/${img.split(/[\\/]/).pop()}`} className="rounded-lg border shadow-sm" />
-                                  ))}
+                           {/* Gallery */}
+                           <div className="lg:col-span-2">
+                               <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
+                                   {/* Combine Workflow Images and Local Images */}
+                                   {[...(localImages), ...(result?.generated_images || [])].map((img, idx) => (
+                                       <div key={idx} className="group relative rounded-lg overflow-hidden border bg-gray-50 aspect-square shadow-sm hover:shadow-md transition-shadow">
+                                           <img 
+                                               src={getImageUrl(img)} 
+                                               alt={`Generated ${idx}`} 
+                                               className="w-full h-full object-cover"
+                                           />
+                                           
+                                           <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-3 backdrop-blur-sm">
+                                               <button 
+                                                   onClick={() => window.open(getImageUrl(img), '_blank')}
+                                                   className="p-2 bg-white/10 hover:bg-white/20 text-white rounded-full backdrop-blur-md"
+                                                   title="View Full Size"
+                                               >
+                                                   <Download size={18} />
+                                               </button>
+                                               <button 
+                                                   onClick={() => {
+                                                       setSelectedImageForEdit(img);
+                                                       setImagePrompt(`Make a variation of this image...`);
+                                                   }}
+                                                   className="p-2 bg-white/10 hover:bg-white/20 text-white rounded-full backdrop-blur-md"
+                                                   title="Use as Reference"
+                                               >
+                                                   <Edit2 size={18} />
+                                               </button>
+                                           </div>
+                                       </div>
+                                   ))}
+                                   
+                                   {[...(localImages), ...(result?.generated_images || [])].length === 0 && (
+                                       <div className="col-span-full py-12 flex flex-col items-center justify-center text-gray-400 border-2 border-dashed rounded-lg">
+                                           <ImageIcon size={48} className="mb-4 opacity-20" />
+                                           <p>Generated images will appear here</p>
+                                       </div>
+                                   )}
                                </div>
-                            </div>
-                         )}
-                      </div>
-                    ) : (
-                      <div className="h-full flex flex-col items-center justify-center text-gray-400">
-                        <FileText size={48} className="mb-4 opacity-20" />
-                        <p>Result will appear here when complete</p>
-                      </div>
-                    )}
-                 </div>
-               </div>
+                           </div>
+                       </div>
+                   </div>
+               )}
             </div>
           ) : (
             /* Empty State */
