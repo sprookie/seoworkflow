@@ -8,6 +8,8 @@ const ImageStudioPage: React.FC = () => {
   const [prompt, setPrompt] = useState('');
   const [selectedImage, setSelectedImage] = useState<string | null>(null);
   const [generatedImages, setGeneratedImages] = useState<string[]>([]);
+  const [imageVersions, setImageVersions] = useState<Record<string, number>>({});
+  const [cacheSeed] = useState(() => Date.now());
   const [uploading, setUploading] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [uploadedFiles, setUploadedFiles] = useState<string[]>([]);
@@ -20,7 +22,15 @@ const ImageStudioPage: React.FC = () => {
   const fetchGallery = async () => {
     try {
       const res = await axios.get('/api/images/api/gallery');
-      setGeneratedImages(res.data);
+      const seen = new Set<string>();
+      const unique: string[] = [];
+      for (const p of res.data as string[]) {
+        if (!seen.has(p)) {
+          seen.add(p);
+          unique.push(p);
+        }
+      }
+      setGeneratedImages(unique);
     } catch (err) {
       console.error("Failed to fetch gallery", err);
     }
@@ -67,7 +77,18 @@ const ImageStudioPage: React.FC = () => {
 
       const newImages = res.data.images;
       // Add to gallery
-      setGeneratedImages(prev => [...newImages, ...prev]);
+      const now = Date.now();
+      setImageVersions(prev => {
+        const next = { ...prev };
+        for (const p of newImages) {
+          next[p] = now;
+        }
+        return next;
+      });
+      setGeneratedImages(prev => {
+        const merged = [...newImages, ...prev];
+        return Array.from(new Set(merged));
+      });
       
       // Clear inputs? Maybe keep them for iteration
     } catch (err: any) {
@@ -86,7 +107,8 @@ const ImageStudioPage: React.FC = () => {
     // But our backend returns absolute paths.
     // We'll extract the filename.
     const filename = path.split(/[\\/]/).pop();
-    return `/api/images/image/${filename}`;
+    const v = imageVersions[path] ?? cacheSeed;
+    return `/api/images/image/${filename}?v=${encodeURIComponent(String(v))}`;
   };
 
   return (

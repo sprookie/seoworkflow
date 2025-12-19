@@ -55,11 +55,14 @@ const WorkflowPage: React.FC = () => {
   const [selectedImageForEdit, setSelectedImageForEdit] = useState<string | null>(null);
   const [isGeneratingImage, setIsGeneratingImage] = useState(false);
   const [localImages, setLocalImages] = useState<string[]>([]);
+  const [imageVersions, setImageVersions] = useState<Record<string, number>>({});
+  const [cacheSeed] = useState(() => Date.now());
 
   // Helper to get image URL
   const getImageUrl = (path: string) => {
     const filename = path.split(/[\\/]/).pop();
-    return `/api/images/image/${filename}`;
+    const v = imageVersions[path] ?? cacheSeed;
+    return `/api/images/image/${filename}?v=${encodeURIComponent(String(v))}`;
   };
 
   const handleImageGenerate = async () => {
@@ -78,7 +81,18 @@ const WorkflowPage: React.FC = () => {
         });
         
         const newImages = res.data.images;
-        setLocalImages(prev => [...newImages, ...prev]);
+        const now = Date.now();
+        setImageVersions(prev => {
+            const next = { ...prev };
+            for (const p of newImages) {
+                next[p] = now;
+            }
+            return next;
+        });
+        setLocalImages(prev => {
+            const merged = [...newImages, ...prev];
+            return Array.from(new Set(merged));
+        });
     } catch (err: any) {
         console.error("Image generation failed", err);
         alert(`Generation failed: ${err.response?.data?.detail || err.message}`);
@@ -619,7 +633,7 @@ const WorkflowPage: React.FC = () => {
                            <div className="lg:col-span-2">
                                <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
                                    {/* Combine Workflow Images and Local Images */}
-                                   {[...(localImages), ...(result?.generated_images || [])].map((img, idx) => (
+                                   {Array.from(new Set([...(localImages), ...(result?.generated_images || [])])).map((img, idx) => (
                                        <div key={idx} className="group relative rounded-lg overflow-hidden border bg-gray-50 aspect-square shadow-sm hover:shadow-md transition-shadow">
                                            <img 
                                                src={getImageUrl(img)} 
@@ -649,7 +663,7 @@ const WorkflowPage: React.FC = () => {
                                        </div>
                                    ))}
                                    
-                                   {[...(localImages), ...(result?.generated_images || [])].length === 0 && (
+                                   {Array.from(new Set([...(localImages), ...(result?.generated_images || [])])).length === 0 && (
                                        <div className="col-span-full py-12 flex flex-col items-center justify-center text-gray-400 border-2 border-dashed rounded-lg">
                                            <ImageIcon size={48} className="mb-4 opacity-20" />
                                            <p>Generated images will appear here</p>
