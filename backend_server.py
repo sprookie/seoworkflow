@@ -485,6 +485,9 @@ class WorkflowResumeRequest(BaseModel):
     thread_id: str
     final_article: str
 
+class WorkflowStopRequest(BaseModel):
+    thread_id: str
+
 @app.post("/workflow/start")
 async def start_workflow(req: WorkflowStartRequest, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     # Verify thread exists and belongs to user
@@ -539,6 +542,20 @@ async def start_workflow(req: WorkflowStartRequest, current_user: User = Depends
 
     # Create a run
     # Note: We pass the thread_id. LangGraph Server will create the thread if it doesn't exist.
+    # HOWEVER, to be safe and avoid race conditions or 404s on immediate state fetch,
+    # we explicitly check/create the thread first.
+    try:
+        # Check if thread exists
+        await lg_client.threads.get(thread_id=req.thread_id)
+    except Exception:
+        # Thread likely doesn't exist, create it
+        try:
+            # Note: if_exists="do_nothing" is the default or common behavior, but explicit create is safer
+            await lg_client.threads.create(thread_id=req.thread_id, if_exists="do_nothing")
+        except Exception as create_exc:
+            print(f"Warning: Failed to create thread {req.thread_id}: {create_exc}")
+            # Fallthrough, runs.create might handle it or fail
+
     run = await lg_client.runs.create(
         thread_id=req.thread_id,
         assistant_id=assistant_id,
@@ -551,6 +568,8 @@ async def start_workflow(req: WorkflowStartRequest, current_user: User = Depends
 @app.get("/workflow/state/{thread_id}")
 async def get_workflow_state(thread_id: str, current_user: User = Depends(get_current_user)):
     try:
+        # Check if thread exists first to avoid 404 noise logs if possible, 
+        # but get_state will throw if not found anyway.
         state = await lg_client.threads.get_state(thread_id)
         
         # Format for frontend
@@ -572,44 +591,84 @@ async def get_workflow_state(thread_id: str, current_user: User = Depends(get_cu
         }
     except Exception as e:
         # Thread might not exist yet or other error
-        return {"values": {}, "next": [], "interrupt": None, "error": str(e)}
+        # If 404, it means thread hasn't been created in LangGraph yet (maybe run hasn't started)
+        error_msg = str(e)
+        if "404" in error_msg:
+             return {"values": {}, "next": [], "interrupt": None, "status": "not_found"}
+             
+        return {"values": {}, "next": [], "interrupt": None, "error": error_msg}
 
 @app.post("/workflow/resume")
 async def resume_workflow(req: WorkflowResumeRequest, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    # Resume involves creating a new run on the same thread, providing the input (command)
+    # Verify thread exists and belongs to user
+    db_thread = db.query(Thread).filter(Thread.thread_id == req.thread_id).first()
+    if not db_thread:
+        raise HTTPException(status_code=404, detail="Thread not found")
+    if db_thread.user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Not authorized")
     
-    # Fetch tokens
-    conns = db.query(SocialConnection).filter(SocialConnection.user_id == current_user.id).all()
-    social_tokens = {c.platform: c.access_token for c in conns}
-    
-    # The 'Command' concept in local execution maps to simply passing input 
-    # to the next run in the suspended state in LangGraph Cloud/Server.
-    # However, depending on how the interruption was designed (interrupt_before/after),
-    # we might need to update state or just pass input.
-    
-    # Assuming the graph expects "resume" key or similar structure as the Command payload
-    # In LangGraph SDK, we usually just pass the input that matches the node's expectation
-    # OR we use client.runs.create with input if it's waiting for user input.
-    
-    resume_payload = {
-        "final_article": req.final_article,
-        "social_tokens": social_tokens
-    }
-    
-    # We need to find the assistant again (or store it)
-    assistants = await lg_client.assistants.search(limit=1)
-    if not assistants:
-         raise HTTPException(status_code=500, detail="No AI Assistants found")
-    assistant_id = assistants[0]['assistant_id']
+    # Update status
+    db_thread.status = "running"
+    db.commit()
 
-    run = await lg_client.runs.create(
-        thread_id=req.thread_id,
-        assistant_id=assistant_id,
-        command={"resume": resume_payload}, # SDK uses 'command' arg for resume payload
-        multitask_strategy="reject"
-    )
+    # Resume the thread with the final_article in state
+    try:
+        # Check if thread exists in LangGraph
+        try:
+            await lg_client.threads.get(thread_id=req.thread_id)
+        except Exception:
+            # If for some reason it doesn't exist, create it (though it should exist if we are resuming)
+            await lg_client.threads.create(thread_id=req.thread_id, if_exists="do_nothing")
+
+        # Update state with the edited article
+        await lg_client.threads.update_state(
+            thread_id=req.thread_id,
+            values={"final_article": req.final_article}
+        )
+        
+        # Trigger the next step (resume from interrupt)
+        # In LangGraph SDK, we just create a run with input=None to continue
+        await lg_client.runs.create(
+            thread_id=req.thread_id,
+            assistant_id="seo_workflow",
+            input=None 
+        )
+        
+        return {"status": "resumed"}
+    except Exception as e:
+        print(f"Error resuming workflow: {e}")
+        db_thread.status = "error"
+        db.commit()
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/workflow/stop")
+async def stop_workflow(req: WorkflowStopRequest, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    # Verify thread exists and belongs to user
+    db_thread = db.query(Thread).filter(Thread.thread_id == req.thread_id).first()
+    if not db_thread:
+        raise HTTPException(status_code=404, detail="Thread not found")
+    if db_thread.user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Not authorized")
     
-    return {"status": "resumed", "run_id": run['run_id']}
+    try:
+        # 1. Get all active runs for this thread
+        runs = await lg_client.runs.list(thread_id=req.thread_id)
+        active_runs = [r for r in runs if r.get("status") in ["running", "pending"]]
+        
+        # 2. Cancel each active run
+        for run in active_runs:
+            run_id = run.get("run_id") or run.get("id")
+            if run_id:
+                await lg_client.runs.cancel(thread_id=req.thread_id, run_id=run_id)
+        
+        # 3. Update DB status
+        db_thread.status = "stopped"
+        db.commit()
+        
+        return {"status": "stopped", "cancelled_runs": len(active_runs)}
+    except Exception as e:
+        print(f"Error stopping workflow: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
 
 if __name__ == "__main__":
     import uvicorn

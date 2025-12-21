@@ -266,6 +266,22 @@ const WorkflowPage: React.FC = () => {
       }
   };
 
+  const handleStop = async () => {
+    if (!activeThreadId) return;
+    if (!confirm("Are you sure you want to stop this task?")) return;
+    
+    try {
+      await axios.post(`/api/images/workflow/stop`, {
+        thread_id: activeThreadId
+      });
+      fetchThreads();
+      fetchThreadState(activeThreadId);
+    } catch (err) {
+      console.error("Failed to stop", err);
+      alert("Failed to stop workflow");
+    }
+  };
+
   const handleDeleteThread = async (e: React.MouseEvent, tId: string) => {
     e.stopPropagation();
     if (confirm("Are you sure?")) {
@@ -479,6 +495,38 @@ const WorkflowPage: React.FC = () => {
           ) : activeThreadId ? (
             /* Active Thread View */
             <div className="space-y-8">
+               <div className="flex justify-between items-center bg-white p-4 rounded-xl shadow-sm border border-gray-100">
+                  <div className="flex items-center gap-4">
+                      <div className="p-2 bg-blue-100 text-blue-700 rounded-lg">
+                          <FileText size={20} />
+                      </div>
+                      <div>
+                          <h3 className="font-bold text-gray-800">
+                              {threads.find(t => t.thread_id === activeThreadId)?.product_name || 'Active Task'}
+                          </h3>
+                          <div className="flex items-center gap-2 text-xs text-gray-500">
+                              <span className="font-mono">ID: {activeThreadId}</span>
+                              <span className="px-2 py-0.5 rounded-full bg-blue-50 text-blue-600 font-medium">
+                                  {threads.find(t => t.thread_id === activeThreadId)?.status || 'Active'}
+                              </span>
+                          </div>
+                      </div>
+                  </div>
+                  <div className="flex gap-3">
+                      <button 
+                        onClick={handleStop}
+                        className="flex items-center gap-2 px-4 py-2 border border-red-200 text-red-600 hover:bg-red-50 rounded-lg transition-colors text-sm font-medium"
+                      >
+                        <X size={16} /> Stop Task
+                      </button>
+                      <button 
+                        onClick={() => fetchThreadState(activeThreadId)}
+                        className="flex items-center gap-2 px-4 py-2 border border-gray-200 text-gray-600 hover:bg-gray-50 rounded-lg transition-colors text-sm font-medium"
+                      >
+                        <RefreshCw size={16} /> Refresh State
+                      </button>
+                  </div>
+               </div>
                
                <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
                    {/* Logs Panel */}
