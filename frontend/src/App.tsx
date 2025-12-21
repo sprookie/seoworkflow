@@ -3,6 +3,8 @@ import { Routes, Route, Link, useLocation, Navigate } from 'react-router-dom';
 import { LayoutDashboard, Image as ImageIcon, Settings, LogOut } from 'lucide-react';
 import WorkflowPage from './pages/WorkflowPage';
 import ImageStudioPage from './pages/ImageStudioPage';
+import SettingsPage from './pages/SettingsPage';
+import AuthCallbackPage from './pages/AuthCallbackPage';
 import LoginPage from './pages/LoginPage';
 import RegisterPage from './pages/RegisterPage';
 import { AuthProvider, useAuth } from './context/AuthContext';
@@ -67,10 +69,10 @@ const AppContent: React.FC = () => {
           })}
         </nav>
         <div className="p-4 border-t space-y-2">
-          <div className="flex items-center gap-3 px-4 py-3 text-gray-500 cursor-pointer hover:bg-gray-50 rounded-lg">
+          <Link to="/settings" className="flex items-center gap-3 px-4 py-3 text-gray-500 cursor-pointer hover:bg-gray-50 rounded-lg">
             <Settings size={20} />
             <span className="font-medium">Settings</span>
-          </div>
+          </Link>
           <button 
             onClick={logout}
             className="w-full flex items-center gap-3 px-4 py-3 text-red-500 hover:bg-red-50 rounded-lg"
@@ -86,6 +88,9 @@ const AppContent: React.FC = () => {
         <Routes>
           <Route path="/" element={<ProtectedRoute><WorkflowPage /></ProtectedRoute>} />
           <Route path="/image-studio" element={<ProtectedRoute><ImageStudioPage /></ProtectedRoute>} />
+          <Route path="/settings" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
+          <Route path="/settings/callback/linkedin" element={<ProtectedRoute><AuthCallbackPage platform="linkedin" /></ProtectedRoute>} />
+          <Route path="/settings/callback/instagram" element={<ProtectedRoute><AuthCallbackPage platform="instagram" /></ProtectedRoute>} />
         </Routes>
       </main>
     </div>

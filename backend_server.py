@@ -15,24 +15,27 @@ from sqlalchemy.orm import sessionmaker, declarative_base, Session, relationship
 from passlib.context import CryptContext
 from jose import JWTError, jwt
 
+import httpx
 from seoworkflow.utils.image_gen import generate_image
-from seoworkflow.graph import workflow
-from langgraph.checkpoint.memory import MemorySaver
-from langgraph.types import Command
+# from seoworkflow.graph import workflow  # Removed: Direct graph usage
+# from langgraph.checkpoint.memory import MemorySaver # Removed: Memory checkpointer
+# from langgraph.types import Command
 from seoworkflow.state import BlogState
-from seoworkflow.adapters.llm_client import get_client
+# from seoworkflow.adapters.llm_client import get_client # Maybe kept for other utils?
+from langgraph_sdk import get_client as get_langgraph_client
 
 # Load environment variables
 load_dotenv()
 API_KEY = os.getenv("GOOGLE_API_KEY")
-SECRET_KEY = "your-secret-key-should-be-in-env"
+SECRET_KEY = os.getenv("SECRET_KEY", "your-secret-key-should-be-in-env") # Use env var
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 30  # Short-lived access token
 REFRESH_TOKEN_EXPIRE_DAYS = 7     # Long-lived refresh token
+LANGGRAPH_URL = os.getenv("LANGGRAPH_URL", "http://localhost:8123") # Default to local dev server
 
-# Compile graph with checkpointer for this backend process
-checkpointer = MemorySaver()
-graph = workflow.compile(checkpointer=checkpointer)
+# --- LangGraph Client Setup ---
+# We no longer compile the graph locally. We connect to the deployed LangGraph server.
+lg_client = get_langgraph_client(url=LANGGRAPH_URL)
 
 # --- Database Setup ---
 SQLALCHEMY_DATABASE_URL = "sqlite:///./seoworkflow.db"
@@ -49,6 +52,7 @@ class User(Base):
     
     threads = relationship("Thread", back_populates="user")
     images = relationship("Image", back_populates="user")
+    social_connections = relationship("SocialConnection", back_populates="user")
 
 class Thread(Base):
     __tablename__ = "threads"
@@ -72,6 +76,19 @@ class Image(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
     
     user = relationship("User", back_populates="images")
+
+class SocialConnection(Base):
+    __tablename__ = "social_connections"
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"))
+    platform = Column(String) # "linkedin", "instagram"
+    access_token = Column(String)
+    refresh_token = Column(String, nullable=True)
+    expires_at = Column(DateTime, nullable=True)
+    account_id = Column(String, nullable=True) # Platform specific user ID
+    account_name = Column(String, nullable=True)
+    
+    user = relationship("User", back_populates="social_connections")
 
 Base.metadata.create_all(bind=engine)
 
@@ -346,6 +363,106 @@ async def get_image(filename: str):
 
     raise HTTPException(status_code=404, detail="Image not found")
 
+# --- Social Auth Routes ---
+
+@app.get("/auth/linkedin/url")
+def linkedin_auth_url():
+    client_id = os.getenv("LINKEDIN_CLIENT_ID")
+    redirect_uri = "http://localhost:5173/settings/callback/linkedin"
+    scope = "w_member_social openid profile email" # w_member_social for posting
+    state = "random_state_string" # Should be random
+    url = f"https://www.linkedin.com/oauth/v2/authorization?response_type=code&client_id={client_id}&redirect_uri={redirect_uri}&state={state}&scope={scope}"
+    return {"url": url}
+
+@app.post("/auth/linkedin/callback")
+async def linkedin_callback(code: str = Form(...), current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    client_id = os.getenv("LINKEDIN_CLIENT_ID")
+    client_secret = os.getenv("LINKEDIN_CLIENT_SECRET")
+    redirect_uri = "http://localhost:5173/settings/callback/linkedin"
+    
+    # Exchange code for token
+    token_url = "https://www.linkedin.com/oauth/v2/accessToken"
+    data = {
+        "grant_type": "authorization_code",
+        "code": code,
+        "redirect_uri": redirect_uri,
+        "client_id": client_id,
+        "client_secret": client_secret
+    }
+    
+    async with httpx.AsyncClient() as client:
+        resp = await client.post(token_url, data=data)
+        if resp.status_code != 200:
+             raise HTTPException(status_code=400, detail=f"LinkedIn token failed: {resp.text}")
+        token_data = resp.json()
+        
+    access_token = token_data.get("access_token")
+    expires_in = token_data.get("expires_in")
+    expires_at = datetime.utcnow() + timedelta(seconds=expires_in)
+    
+    # Save to DB
+    conn = db.query(SocialConnection).filter(SocialConnection.user_id == current_user.id, SocialConnection.platform == "linkedin").first()
+    if not conn:
+        conn = SocialConnection(user_id=current_user.id, platform="linkedin")
+        db.add(conn)
+    
+    conn.access_token = access_token
+    conn.expires_at = expires_at
+    conn.account_name = "Linked Account" # Ideally fetch profile info to get name
+    db.commit()
+    
+    return {"status": "connected"}
+
+@app.get("/auth/instagram/url")
+def instagram_auth_url():
+    # Using Facebook Login for Instagram Graph API
+    client_id = os.getenv("INSTAGRAM_CLIENT_ID") # Facebook App ID
+    redirect_uri = "http://localhost:5173/settings/callback/instagram"
+    scope = "instagram_basic,instagram_content_publish,pages_show_list,pages_read_engagement"
+    state = "random_state_string"
+    url = f"https://www.facebook.com/v18.0/dialog/oauth?client_id={client_id}&redirect_uri={redirect_uri}&state={state}&scope={scope}"
+    return {"url": url}
+
+@app.post("/auth/instagram/callback")
+async def instagram_callback(code: str = Form(...), current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    client_id = os.getenv("INSTAGRAM_CLIENT_ID")
+    client_secret = os.getenv("INSTAGRAM_CLIENT_SECRET")
+    redirect_uri = "http://localhost:5173/settings/callback/instagram"
+    
+    # Exchange code for token
+    token_url = "https://graph.facebook.com/v18.0/oauth/access_token"
+    params = {
+        "client_id": client_id,
+        "redirect_uri": redirect_uri,
+        "client_secret": client_secret,
+        "code": code
+    }
+    
+    async with httpx.AsyncClient() as client:
+        resp = await client.get(token_url, params=params)
+        if resp.status_code != 200:
+             raise HTTPException(status_code=400, detail=f"Instagram token failed: {resp.text}")
+        token_data = resp.json()
+        
+    access_token = token_data.get("access_token")
+    
+    # Save to DB
+    conn = db.query(SocialConnection).filter(SocialConnection.user_id == current_user.id, SocialConnection.platform == "instagram").first()
+    if not conn:
+        conn = SocialConnection(user_id=current_user.id, platform="instagram")
+        db.add(conn)
+    
+    conn.access_token = access_token
+    conn.account_name = "Instagram Account" # Ideally fetch profile
+    db.commit()
+    
+    return {"status": "connected"}
+
+@app.get("/api/social/connections")
+def get_social_connections(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    conns = db.query(SocialConnection).filter(SocialConnection.user_id == current_user.id).all()
+    return [{"platform": c.platform, "connected": True, "account_name": c.account_name} for c in conns]
+
 # --- Workflow Routes ---
 
 class WorkflowStartRequest(BaseModel):
@@ -395,67 +512,104 @@ async def start_workflow(req: WorkflowStartRequest, current_user: User = Depends
         "auto_generate_images": req.auto_generate_images,
     }
     
-    config = {"configurable": {"thread_id": req.thread_id}}
+    # --- LangGraph SDK Integration ---
+    # We call the remote LangGraph server instead of local execution
+    # This is non-blocking (background run)
     
-    client = await get_client()
-    ctx = {
-        "client": client,
-        "deepseek_api_key": None,
-        "deepseek_base_url": None,
-        "deepseek_model": None
-    }
+    assistant_id = "seo_workflow" # Assuming the graph is registered as this name in langgraph.json
     
-    # Run graph
-    # If it interrupts, it will return the state snapshot or the partial state
-    result = await graph.ainvoke(input_state, config=config, context=ctx)
+    # Find the assistant (optional, but good for robustness)
+    assistants = await lg_client.assistants.search(limit=10)
+    target_assistant = None
+    for a in assistants:
+        # In local dev, the graph_id matches the key in langgraph.json
+        if a['graph_id'] == "seo_workflow": 
+            target_assistant = a
+            break
+            
+    if not target_assistant:
+         # Fallback or create if not exists (in a real scenario, we might create it here)
+         # For now, assume the first one is correct if search fails by name
+         if assistants:
+             target_assistant = assistants[0]
+         else:
+             raise HTTPException(status_code=500, detail="No AI Assistants found on LangGraph Server")
+
+    assistant_id = target_assistant['assistant_id']
+
+    # Create a run
+    # Note: We pass the thread_id. LangGraph Server will create the thread if it doesn't exist.
+    run = await lg_client.runs.create(
+        thread_id=req.thread_id,
+        assistant_id=assistant_id,
+        input=input_state,
+        multitask_strategy="reject" # Or "enqueue"
+    )
     
-    return {"status": "started", "state": result}
+    return {"status": "started", "run_id": run['run_id'], "thread_id": req.thread_id}
 
 @app.get("/workflow/state/{thread_id}")
 async def get_workflow_state(thread_id: str, current_user: User = Depends(get_current_user)):
-    config = {"configurable": {"thread_id": thread_id}}
-    state = await graph.aget_state(config)
-    
-    if not state:
-        return {"values": {}, "next": [], "interrupt": None}
-    
-    next_steps = list(state.next) if state.next else []
-    
-    # Check for interrupts
-    interrupt_value = None
-    # Debug print
-    # print(f"DEBUG State Tasks: {state.tasks}")
-    if state.tasks:
-        for task in state.tasks:
-             if task.interrupts:
-                 interrupt_value = task.interrupts[0].value
-                 break
-    
-    return {
-        "values": state.values,
-        "next": next_steps,
-        "interrupt": interrupt_value
-    }
+    try:
+        state = await lg_client.threads.get_state(thread_id)
+        
+        # Format for frontend
+        next_steps = state.get("next", [])
+        values = state.get("values", {})
+        tasks = state.get("tasks", [])
+        
+        interrupt_value = None
+        if tasks:
+            for task in tasks:
+                 if task.get("interrupts"):
+                     interrupt_value = task["interrupts"][0].get("value")
+                     break
+        
+        return {
+            "values": values,
+            "next": next_steps,
+            "interrupt": interrupt_value
+        }
+    except Exception as e:
+        # Thread might not exist yet or other error
+        return {"values": {}, "next": [], "interrupt": None, "error": str(e)}
 
 @app.post("/workflow/resume")
-async def resume_workflow(req: WorkflowResumeRequest, current_user: User = Depends(get_current_user)):
-    config = {"configurable": {"thread_id": req.thread_id}}
+async def resume_workflow(req: WorkflowResumeRequest, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    # Resume involves creating a new run on the same thread, providing the input (command)
     
-    client = await get_client()
-    ctx = {
-        "client": client,
-        "deepseek_api_key": None,
-        "deepseek_base_url": None,
-        "deepseek_model": None
+    # Fetch tokens
+    conns = db.query(SocialConnection).filter(SocialConnection.user_id == current_user.id).all()
+    social_tokens = {c.platform: c.access_token for c in conns}
+    
+    # The 'Command' concept in local execution maps to simply passing input 
+    # to the next run in the suspended state in LangGraph Cloud/Server.
+    # However, depending on how the interruption was designed (interrupt_before/after),
+    # we might need to update state or just pass input.
+    
+    # Assuming the graph expects "resume" key or similar structure as the Command payload
+    # In LangGraph SDK, we usually just pass the input that matches the node's expectation
+    # OR we use client.runs.create with input if it's waiting for user input.
+    
+    resume_payload = {
+        "final_article": req.final_article,
+        "social_tokens": social_tokens
     }
     
-    # Resume with the edited article
-    # The interrupt() call in the node returns this value
-    command = Command(resume={"final_article": req.final_article})
+    # We need to find the assistant again (or store it)
+    assistants = await lg_client.assistants.search(limit=1)
+    if not assistants:
+         raise HTTPException(status_code=500, detail="No AI Assistants found")
+    assistant_id = assistants[0]['assistant_id']
+
+    run = await lg_client.runs.create(
+        thread_id=req.thread_id,
+        assistant_id=assistant_id,
+        command={"resume": resume_payload}, # SDK uses 'command' arg for resume payload
+        multitask_strategy="reject"
+    )
     
-    result = await graph.ainvoke(command, config=config, context=ctx)
-    
-    return {"status": "resumed", "state": result}
+    return {"status": "resumed", "run_id": run['run_id']}
 
 if __name__ == "__main__":
     import uvicorn

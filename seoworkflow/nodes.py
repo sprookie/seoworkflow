@@ -619,4 +619,49 @@ async def n10_human_edit_and_confirm(state: BlogState) -> BlogState:
 
 
 async def n11_publish_and_archive(state: BlogState, runtime) -> BlogState:
-    return {"logs": ["n11_发布归档"]}
+    from seoworkflow.utils.social_publisher import publish_to_linkedin, publish_to_instagram
+    import os
+    
+    # 1. Get Social Connection info from state (passed from backend or need to fetch?)
+    # LangGraph state usually doesn't have DB access directly.
+    # However, we can access the "user_id" if we put it in state at the beginning,
+    # OR we rely on the backend to inject tokens into the state?
+    # BETTER APPROACH:
+    # The `backend_server.py` invokes the graph. It knows the user.
+    # It should inject the `social_tokens` into the input state or config.
+    
+    social_tokens = state.get("social_tokens", {})
+    final_article = state.get("final_article", "")
+    images = state.get("generated_images", [])
+    
+    # Simple logic: extract first image if available
+    first_image = images[0] if images else None
+    
+    logs = ["n11_发布归档"]
+    
+    # LinkedIn
+    if "linkedin" in social_tokens:
+        logs.append("正在发布到 LinkedIn...")
+        success = await publish_to_linkedin(
+            access_token=social_tokens["linkedin"],
+            text=final_article[:3000], # Limit length
+            image_path=first_image
+        )
+        logs.append(f"LinkedIn 发布{'成功' if success else '失败'}")
+
+    # Instagram
+    if "instagram" in social_tokens and first_image:
+        # IG requires Public URL. If we are local, we can't really do it without ngrok or uploading to S3.
+        # For now, we simulate or skip if local path.
+        if first_image.startswith("http"):
+            logs.append("正在发布到 Instagram...")
+            success = await publish_to_instagram(
+                access_token=social_tokens["instagram"],
+                text=final_article[:2200],
+                image_url=first_image
+            )
+            logs.append(f"Instagram 发布{'成功' if success else '失败'}")
+        else:
+             logs.append("Instagram 发布跳过 (需公网图片URL)")
+    
+    return {"logs": logs}

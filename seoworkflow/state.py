@@ -52,6 +52,10 @@ class BlogState(TypedDict, total=False):
     evaluation_raw: Any
     user_revision_prompt: Optional[str]
     logs: Annotated[List[str], add]
+    auto_generate_images: Optional[bool]
+    image_prompts: Optional[List[str]]
+    generated_images: Optional[List[str]]
+    social_tokens: Optional[Dict[str, str]] # {"linkedin": "token", "instagram": "token"}
 
     # LinkedIn Specific Fields
     linkedin_competitors: Optional[List[str]]  # URLs
