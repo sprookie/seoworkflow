@@ -584,7 +584,8 @@ async def n9c_auto_generate_images(state: BlogState, runtime) -> BlogState:
             # Let's assume we run from root
             prefix = f"generated_img_{t_id}_{i}"
             
-            paths = generate_image(
+            paths = await asyncio.to_thread(
+                generate_image,
                 prompt=p,
                 api_key=api_key,
                 output_prefix=prefix
@@ -613,7 +614,14 @@ async def n10_human_edit_and_confirm(state: BlogState) -> BlogState:
     })
     
     # When resumed, response will contain the input provided by the user (via Command)
-    final_article = response.get("final_article", current_draft)
+    if response is None:
+        response = {}
+    elif not isinstance(response, dict):
+        # If it's a direct string or something else, wrap it
+        response = {"final_article": response}
+        
+    # Priority: 1. Response from interrupt, 2. State (if updated via update_state), 3. Current draft
+    final_article = response.get("final_article") or state.get("final_article") or current_draft
     
     return {"final_article": final_article, "logs": ["n10_人工编辑客户确认"]}
 

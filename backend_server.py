@@ -1,3 +1,4 @@
+import asyncio
 import os
 import shutil
 import base64
@@ -309,7 +310,8 @@ async def generate(request: GenerateRequest, current_user: User = Depends(get_cu
         # Filter out empty paths
         valid_images = [p for p in request.input_images if p and os.path.exists(p)]
         
-        generated_files = generate_image(
+        generated_files = await asyncio.to_thread(
+            generate_image,
             prompt=request.prompt,
             api_key=API_KEY,
             image_paths=valid_images,
@@ -488,6 +490,20 @@ class WorkflowResumeRequest(BaseModel):
 class WorkflowStopRequest(BaseModel):
     thread_id: str
 
+async def get_assistant_id_by_graph(graph_id: str) -> str:
+    """Helper to find the assistant_id for a given graph_id."""
+    try:
+        assistants = await lg_client.assistants.search(limit=20)
+        for a in assistants:
+            if a.get('graph_id') == graph_id:
+                return a['assistant_id']
+        # Fallback to first one if any
+        if assistants:
+            return assistants[0]['assistant_id']
+    except Exception as e:
+        print(f"Warning: Failed to search assistants: {e}")
+    return graph_id # Fallback to the ID itself
+
 @app.post("/workflow/start")
 async def start_workflow(req: WorkflowStartRequest, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     # Verify thread exists and belongs to user
@@ -516,51 +532,22 @@ async def start_workflow(req: WorkflowStartRequest, current_user: User = Depends
     }
     
     # --- LangGraph SDK Integration ---
-    # We call the remote LangGraph server instead of local execution
-    # This is non-blocking (background run)
-    
-    assistant_id = "seo_workflow" # Assuming the graph is registered as this name in langgraph.json
-    
-    # Find the assistant (optional, but good for robustness)
-    assistants = await lg_client.assistants.search(limit=10)
-    target_assistant = None
-    for a in assistants:
-        # In local dev, the graph_id matches the key in langgraph.json
-        if a['graph_id'] == "seo_workflow": 
-            target_assistant = a
-            break
-            
-    if not target_assistant:
-         # Fallback or create if not exists (in a real scenario, we might create it here)
-         # For now, assume the first one is correct if search fails by name
-         if assistants:
-             target_assistant = assistants[0]
-         else:
-             raise HTTPException(status_code=500, detail="No AI Assistants found on LangGraph Server")
-
-    assistant_id = target_assistant['assistant_id']
+    assistant_id = await get_assistant_id_by_graph("seo_workflow")
 
     # Create a run
-    # Note: We pass the thread_id. LangGraph Server will create the thread if it doesn't exist.
-    # HOWEVER, to be safe and avoid race conditions or 404s on immediate state fetch,
-    # we explicitly check/create the thread first.
     try:
-        # Check if thread exists
         await lg_client.threads.get(thread_id=req.thread_id)
     except Exception:
-        # Thread likely doesn't exist, create it
         try:
-            # Note: if_exists="do_nothing" is the default or common behavior, but explicit create is safer
             await lg_client.threads.create(thread_id=req.thread_id, if_exists="do_nothing")
         except Exception as create_exc:
             print(f"Warning: Failed to create thread {req.thread_id}: {create_exc}")
-            # Fallthrough, runs.create might handle it or fail
 
     run = await lg_client.runs.create(
         thread_id=req.thread_id,
         assistant_id=assistant_id,
         input=input_state,
-        multitask_strategy="reject" # Or "enqueue"
+        multitask_strategy="reject"
     )
     
     return {"status": "started", "run_id": run['run_id'], "thread_id": req.thread_id}
@@ -600,46 +587,32 @@ async def get_workflow_state(thread_id: str, current_user: User = Depends(get_cu
 
 @app.post("/workflow/resume")
 async def resume_workflow(req: WorkflowResumeRequest, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    # Verify thread exists and belongs to user
+    # Verify thread belongs to user
     db_thread = db.query(Thread).filter(Thread.thread_id == req.thread_id).first()
     if not db_thread:
         raise HTTPException(status_code=404, detail="Thread not found")
     if db_thread.user_id != current_user.id:
         raise HTTPException(status_code=403, detail="Not authorized")
+
+    # Dynamic assistant_id
+    assistant_id = await get_assistant_id_by_graph("seo_workflow")
+
+    # LangGraph Resume Logic
+    resume_input = {"final_article": req.final_article}
     
-    # Update status
-    db_thread.status = "running"
-    db.commit()
-
-    # Resume the thread with the final_article in state
     try:
-        # Check if thread exists in LangGraph
-        try:
-            await lg_client.threads.get(thread_id=req.thread_id)
-        except Exception:
-            # If for some reason it doesn't exist, create it (though it should exist if we are resuming)
-            await lg_client.threads.create(thread_id=req.thread_id, if_exists="do_nothing")
-
-        # Update state with the edited article
-        await lg_client.threads.update_state(
-            thread_id=req.thread_id,
-            values={"final_article": req.final_article}
-        )
-        
-        # Trigger the next step (resume from interrupt)
-        # In LangGraph SDK, we just create a run with input=None to continue
         await lg_client.runs.create(
             thread_id=req.thread_id,
-            assistant_id="seo_workflow",
-            input=None 
+            assistant_id=assistant_id,
+            command={"resume": resume_input}
         )
         
+        db_thread.status = "running"
+        db.commit()
         return {"status": "resumed"}
     except Exception as e:
         print(f"Error resuming workflow: {e}")
-        db_thread.status = "error"
-        db.commit()
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=f"Failed to resume workflow: {str(e)}")
 
 @app.post("/workflow/stop")
 async def stop_workflow(req: WorkflowStopRequest, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
