@@ -572,7 +572,6 @@ async def n9c_auto_generate_images(state: BlogState, runtime) -> BlogState:
          print("[ERROR] No API Key found for image generation")
          return {"logs": ["n9c_自动配图(失败:无Key)"]}
 
-    # 2. Generate images in parallel
     tasks = []
     for i, p in enumerate(prompts):
         t_id = state.get("task_id", "unk").replace("-", "")[:8]
@@ -585,7 +584,6 @@ async def n9c_auto_generate_images(state: BlogState, runtime) -> BlogState:
             output_prefix=prefix
         ))
     
-    # Run all image generation tasks concurrently
     results = await asyncio.gather(*tasks, return_exceptions=True)
     
     for i, res in enumerate(results):

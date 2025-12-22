@@ -1,16 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import { Upload, Image as ImageIcon, Wand2, Download, Edit2, X } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
 
 const ImageStudioPage: React.FC = () => {
-  const { token } = useAuth();
   const [prompt, setPrompt] = useState('');
   const [selectedImage, setSelectedImage] = useState<string | null>(null);
   const [generatedImages, setGeneratedImages] = useState<string[]>([]);
   const [imageVersions, setImageVersions] = useState<Record<string, number>>({});
   const [cacheSeed] = useState(() => Date.now());
-  const [uploading, setUploading] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [uploadedFiles, setUploadedFiles] = useState<string[]>([]);
 
@@ -39,7 +36,6 @@ const ImageStudioPage: React.FC = () => {
   // Handle File Upload
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
-      setUploading(true);
       const formData = new FormData();
       // Only support single file upload via this simple input for now, but backend supports multiple calls
       formData.append('file', e.target.files[0]);
@@ -52,8 +48,6 @@ const ImageStudioPage: React.FC = () => {
       } catch (err) {
         console.error("Upload failed", err);
         alert("Upload failed");
-      } finally {
-        setUploading(false);
       }
     }
   };

@@ -3,6 +3,7 @@ import os
 import shutil
 import base64
 import requests
+import json
 from typing import List, Optional
 from datetime import datetime, timedelta
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Depends, status
@@ -11,7 +12,7 @@ from fastapi.responses import FileResponse
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from pydantic import BaseModel
 from dotenv import load_dotenv
-from sqlalchemy import create_engine, Column, Integer, String, DateTime, ForeignKey
+from sqlalchemy import create_engine, Column, Integer, String, DateTime, ForeignKey, Text, text
 from sqlalchemy.orm import sessionmaker, declarative_base, Session, relationship
 from passlib.context import CryptContext
 from jose import JWTError, jwt
@@ -65,6 +66,12 @@ class Thread(Base):
     model_provider = Column(String, default="deepseek") # "deepseek", "google", "openai"
     status = Column(String, default="active")
     created_at = Column(DateTime, default=datetime.utcnow)
+    run_id = Column(String, nullable=True)
+    run_status = Column(String, nullable=True)
+    last_values_json = Column(Text, nullable=True)
+    last_next_json = Column(Text, nullable=True)
+    last_interrupt_json = Column(Text, nullable=True)
+    last_state_updated_at = Column(DateTime, nullable=True)
     
     user = relationship("User", back_populates="threads")
 
@@ -92,6 +99,27 @@ class SocialConnection(Base):
     user = relationship("User", back_populates="social_connections")
 
 Base.metadata.create_all(bind=engine)
+
+def _ensure_thread_columns():
+    required = {
+        "run_id": "TEXT",
+        "run_status": "TEXT",
+        "last_values_json": "TEXT",
+        "last_next_json": "TEXT",
+        "last_interrupt_json": "TEXT",
+        "last_state_updated_at": "DATETIME",
+    }
+    try:
+        with engine.begin() as conn:
+            rows = conn.execute(text("PRAGMA table_info(threads)")).fetchall()
+            existing = {r[1] for r in rows}
+            for col, col_type in required.items():
+                if col not in existing:
+                    conn.execute(text(f"ALTER TABLE threads ADD COLUMN {col} {col_type}"))
+    except Exception as e:
+        print(f"Warning: failed to ensure thread columns: {e}")
+
+_ensure_thread_columns()
 
 # --- Auth Setup ---
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
@@ -549,36 +577,136 @@ async def start_workflow(req: WorkflowStartRequest, current_user: User = Depends
         input=input_state,
         multitask_strategy="reject"
     )
+
+    db_thread.run_id = run.get("run_id") or run.get("id")
+    db_thread.run_status = run.get("status")
+    db_thread.last_values_json = None
+    db_thread.last_next_json = None
+    db_thread.last_interrupt_json = None
+    db_thread.last_state_updated_at = datetime.utcnow()
+    db.commit()
     
-    return {"status": "started", "run_id": run['run_id'], "thread_id": req.thread_id}
+    return {"status": "started", "run_id": (run.get("run_id") or run.get("id")), "thread_id": req.thread_id}
+
+def _json_dumps(value) -> str:
+    return json.dumps(value, ensure_ascii=False, default=str)
+
+def _json_loads(value: Optional[str], default):
+    if not value:
+        return default
+    try:
+        return json.loads(value)
+    except Exception:
+        return default
+
+def _extract_interrupt_value(tasks):
+    if not tasks:
+        return None
+    for task in tasks:
+        interrupts = task.get("interrupts")
+        if interrupts:
+            return interrupts[0].get("value")
+    return None
+
+def _normalize_runs(runs):
+    if isinstance(runs, dict) and "runs" in runs:
+        runs = runs["runs"]
+    if isinstance(runs, list):
+        return runs
+    return []
+
+def _pick_latest_run(runs_list):
+    if not runs_list:
+        return None
+    return runs_list[0]
+
+def _derive_status(db_status: str, run_status: Optional[str], interrupt_value) -> str:
+    if interrupt_value is not None:
+        return "interrupted"
+
+    if run_status:
+        s = str(run_status).lower()
+        if s in {"succeeded", "success", "completed", "complete", "finished", "done"}:
+            return "completed"
+        if s in {"cancelled", "canceled"}:
+            return "stopped"
+        if s in {"failed", "error"}:
+            return "error"
+        if s in {"running", "pending"}:
+            return "running"
+
+    return db_status
 
 @app.get("/workflow/state/{thread_id}")
-async def get_workflow_state(thread_id: str, current_user: User = Depends(get_current_user)):
+async def get_workflow_state(thread_id: str, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     try:
-        # Check if thread exists first to avoid 404 noise logs if possible, 
-        # but get_state will throw if not found anyway.
+        db_thread = db.query(Thread).filter(Thread.thread_id == thread_id).first()
+        if not db_thread:
+             return {"values": {}, "next": [], "interrupt": None, "status": "not_found"}
+        
+        if db_thread.user_id != current_user.id:
+            raise HTTPException(status_code=403, detail="Not authorized")
+
+        terminal = db_thread.status in {"completed", "error", "stopped"}
+        if terminal:
+            return {
+                "values": _json_loads(db_thread.last_values_json, {}),
+                "next": _json_loads(db_thread.last_next_json, []),
+                "interrupt": _json_loads(db_thread.last_interrupt_json, None),
+                "status": db_thread.status,
+                "run_id": db_thread.run_id,
+                "run_status": db_thread.run_status,
+            }
+
+        if db_thread.status == "active" and not db_thread.run_id:
+            return {
+                "values": _json_loads(db_thread.last_values_json, {}),
+                "next": _json_loads(db_thread.last_next_json, []),
+                "interrupt": _json_loads(db_thread.last_interrupt_json, None),
+                "status": "active",
+                "run_id": db_thread.run_id,
+                "run_status": db_thread.run_status,
+            }
+
         state = await lg_client.threads.get_state(thread_id)
         
-        # Format for frontend
         next_steps = state.get("next", [])
         values = state.get("values", {})
         tasks = state.get("tasks", [])
-        
-        interrupt_value = None
-        if tasks:
-            for task in tasks:
-                 if task.get("interrupts"):
-                     interrupt_value = task["interrupts"][0].get("value")
-                     break
+        interrupt_value = _extract_interrupt_value(tasks)
+
+        runs = []
+        latest_run = None
+        try:
+            runs = _normalize_runs(await lg_client.runs.list(thread_id=thread_id))
+            latest_run = _pick_latest_run(runs)
+        except Exception:
+            latest_run = None
+
+        if latest_run:
+            db_thread.run_id = latest_run.get("run_id") or latest_run.get("id") or db_thread.run_id
+            db_thread.run_status = latest_run.get("status") or db_thread.run_status
+
+        derived_status = _derive_status(db_thread.status, db_thread.run_status, interrupt_value)
+        if derived_status == "completed" and len(next_steps) > 0:
+            derived_status = "running"
+
+        db_thread.last_values_json = _json_dumps(values)
+        db_thread.last_next_json = _json_dumps(next_steps)
+        db_thread.last_interrupt_json = _json_dumps(interrupt_value)
+        db_thread.last_state_updated_at = datetime.utcnow()
+        db_thread.status = derived_status
+        db.commit()
         
         return {
             "values": values,
             "next": next_steps,
-            "interrupt": interrupt_value
+            "interrupt": interrupt_value,
+            "status": derived_status,
+            "run_id": db_thread.run_id,
+            "run_status": db_thread.run_status,
         }
     except Exception as e:
-        # Thread might not exist yet or other error
-        # If 404, it means thread hasn't been created in LangGraph yet (maybe run hasn't started)
         error_msg = str(e)
         if "404" in error_msg:
              return {"values": {}, "next": [], "interrupt": None, "status": "not_found"}
@@ -601,13 +729,16 @@ async def resume_workflow(req: WorkflowResumeRequest, current_user: User = Depen
     resume_input = {"final_article": req.final_article}
     
     try:
-        await lg_client.runs.create(
+        run = await lg_client.runs.create(
             thread_id=req.thread_id,
             assistant_id=assistant_id,
             command={"resume": resume_input}
         )
         
         db_thread.status = "running"
+        db_thread.run_id = run.get("run_id") or run.get("id")
+        db_thread.run_status = run.get("status")
+        db_thread.last_state_updated_at = datetime.utcnow()
         db.commit()
         return {"status": "resumed"}
     except Exception as e:
@@ -624,8 +755,7 @@ async def stop_workflow(req: WorkflowStopRequest, current_user: User = Depends(g
         raise HTTPException(status_code=403, detail="Not authorized")
     
     try:
-        # 1. Get all active runs for this thread
-        runs = await lg_client.runs.list(thread_id=req.thread_id)
+        runs = _normalize_runs(await lg_client.runs.list(thread_id=req.thread_id))
         active_runs = [r for r in runs if r.get("status") in ["running", "pending"]]
         
         # 2. Cancel each active run
@@ -636,6 +766,7 @@ async def stop_workflow(req: WorkflowStopRequest, current_user: User = Depends(g
         
         # 3. Update DB status
         db_thread.status = "stopped"
+        db_thread.run_status = "cancelled"
         db.commit()
         
         return {"status": "stopped", "cancelled_runs": len(active_runs)}

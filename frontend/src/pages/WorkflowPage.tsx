@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
-import { Play, Loader2, FileText, CheckCircle, Plus, Trash2, RefreshCw, Wand2, Image as ImageIcon, Download, Edit2, X, Upload } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
+import { Play, Loader2, FileText, CheckCircle, Plus, Trash2, RefreshCw, Wand2, Image as ImageIcon, Download, Edit2, X } from 'lucide-react';
 
 interface WorkflowInput {
   product_name: string;
@@ -27,7 +26,6 @@ interface Thread {
 }
 
 const WorkflowPage: React.FC = () => {
-  const { token } = useAuth();
   const [threads, setThreads] = useState<Thread[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [input, setInput] = useState<WorkflowInput>({
@@ -47,8 +45,8 @@ const WorkflowPage: React.FC = () => {
   const [result, setResult] = useState<any>(null);
   const [interrupt, setInterrupt] = useState<any>(null);
   const [editedArticle, setEditedArticle] = useState<string>("");
-  const [hasLoadedDraft, setHasLoadedDraft] = useState(false);
-  const [pollIntervalId, setPollIntervalId] = useState<any>(null);
+  const hasLoadedDraftRef = useRef(false);
+  const pollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   // Image Studio State
   const [imagePrompt, setImagePrompt] = useState('');
@@ -141,16 +139,22 @@ const WorkflowPage: React.FC = () => {
       setResult(null);
       setInterrupt(null);
       setEditedArticle("");
-      setHasLoadedDraft(false);
+      hasLoadedDraftRef.current = false;
       
-      // Start polling
-      const id = setInterval(() => fetchThreadState(activeThreadId), 3000);
-      setPollIntervalId(id);
+      if (pollIntervalRef.current) {
+        clearInterval(pollIntervalRef.current);
+      }
+      pollIntervalRef.current = setInterval(() => fetchThreadState(activeThreadId), 3000);
       
       // Initial fetch
       fetchThreadState(activeThreadId);
       
-      return () => clearInterval(id);
+      return () => {
+        if (pollIntervalRef.current) {
+          clearInterval(pollIntervalRef.current);
+          pollIntervalRef.current = null;
+        }
+      };
     }
   }, [activeThreadId]);
 
@@ -169,12 +173,16 @@ const WorkflowPage: React.FC = () => {
   const fetchThreadState = async (threadId: string) => {
     try {
       const res = await axios.get(`/api/images/workflow/state/${threadId}`);
-      const { values, interrupt: interruptData } = res.data;
+      const { values, interrupt: interruptData, status } = res.data;
+
+      if (status && activeThreadId === threadId) {
+        setThreads(prev => prev.map(t => (t.thread_id === threadId ? { ...t, status } : t)));
+      }
       
       if (values) {
         // Update logs
-        if (values.logs) {
-          setLogs(values.logs);
+        if (Array.isArray(values.logs) && values.logs.length > 0) {
+          setLogs(prev => (values.logs.length >= prev.length ? (values.logs as string[]) : prev));
         }
         
         // Check for final result if finished
@@ -185,16 +193,19 @@ const WorkflowPage: React.FC = () => {
 
       if (interruptData) {
           setInterrupt(interruptData);
-          // Only set if we haven't started editing (or if it's a fresh interrupt)
-          setHasLoadedDraft(prev => {
-              if (!prev) {
-                  setEditedArticle(interruptData.current_draft || "");
-                  return true;
-              }
-              return prev;
-          });
+          if (!hasLoadedDraftRef.current) {
+            setEditedArticle(interruptData.current_draft || "");
+            hasLoadedDraftRef.current = true;
+          }
       } else {
           setInterrupt(null);
+      }
+
+      if (status === "completed" || status === "error" || status === "stopped") {
+        if (pollIntervalRef.current) {
+          clearInterval(pollIntervalRef.current);
+          pollIntervalRef.current = null;
+        }
       }
 
     } catch (err) {
