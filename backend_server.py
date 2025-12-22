@@ -25,6 +25,7 @@ from seoworkflow.utils.image_gen import generate_image
 from seoworkflow.state import BlogState
 # from seoworkflow.adapters.llm_client import get_client # Maybe kept for other utils?
 from langgraph_sdk import get_client as get_langgraph_client
+from urllib.parse import urlencode
 
 # Load environment variables
 load_dotenv()
@@ -120,6 +121,14 @@ def _ensure_thread_columns():
         print(f"Warning: failed to ensure thread columns: {e}")
 
 _ensure_thread_columns()
+
+def _get_redirect_uri(platform: str) -> str:
+    platform = platform.lower()
+    if platform == "linkedin":
+        return os.getenv("LINKEDIN_REDIRECT_URI", "http://127.0.0.1:5173/settings/callback/linkedin")
+    if platform == "instagram":
+        return os.getenv("INSTAGRAM_REDIRECT_URI", "http://127.0.0.1:5173/settings/callback/instagram")
+    raise ValueError(f"Unknown platform: {platform}")
 
 # --- Auth Setup ---
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
@@ -398,19 +407,43 @@ async def get_image(filename: str):
 @app.get("/auth/linkedin/url")
 def linkedin_auth_url():
     client_id = os.getenv("LINKEDIN_CLIENT_ID")
-    redirect_uri = "http://localhost:5173/settings/callback/linkedin"
-    scope = "w_member_social openid profile email" # w_member_social for posting
-    state = "random_state_string" # Should be random
-    url = f"https://www.linkedin.com/oauth/v2/authorization?response_type=code&client_id={client_id}&redirect_uri={redirect_uri}&state={state}&scope={scope}"
+    if not client_id:
+        raise HTTPException(status_code=500, detail="Missing LINKEDIN_CLIENT_ID")
+    redirect_uri = _get_redirect_uri("linkedin")
+    # 重新加入 w_member_social 权限
+    scope = "w_member_social openid profile email"
+    state = os.urandom(16).hex()
+    
+    # 打印调试信息，方便你对比 LinkedIn 后台配置
+    print(f"\n[DEBUG] LinkedIn Auth Request:")
+    print(f" - Client ID: {client_id}")
+    print(f" - Redirect URI: {redirect_uri}")
+    print(f" - Scope: {scope}")
+    
+    params = {
+        "response_type": "code",
+        "client_id": client_id,
+        "redirect_uri": redirect_uri,
+        "state": state,
+        "scope": scope,
+    }
+    from urllib.parse import urlencode, quote
+    # 使用 quote 确保空格被转义为 %20 而不是 +
+    query_string = urlencode(params, quote_via=quote)
+    url = f"https://www.linkedin.com/oauth/v2/authorization?{query_string}"
+    
+    print(f" - Full Auth URL: {url}\n")
     return {"url": url}
 
 @app.post("/auth/linkedin/callback")
 async def linkedin_callback(code: str = Form(...), current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     client_id = os.getenv("LINKEDIN_CLIENT_ID")
     client_secret = os.getenv("LINKEDIN_CLIENT_SECRET")
-    redirect_uri = "http://localhost:5173/settings/callback/linkedin"
+    if not client_id or not client_secret:
+        raise HTTPException(status_code=500, detail="Missing LINKEDIN_CLIENT_ID or LINKEDIN_CLIENT_SECRET")
+    redirect_uri = _get_redirect_uri("linkedin")
     
-    # Exchange code for token
+    # 1. Exchange code for token
     token_url = "https://www.linkedin.com/oauth/v2/accessToken"
     data = {
         "grant_type": "authorization_code",
@@ -426,11 +459,20 @@ async def linkedin_callback(code: str = Form(...), current_user: User = Depends(
              raise HTTPException(status_code=400, detail=f"LinkedIn token failed: {resp.text}")
         token_data = resp.json()
         
-    access_token = token_data.get("access_token")
-    expires_in = token_data.get("expires_in")
-    expires_at = datetime.utcnow() + timedelta(seconds=expires_in)
+        access_token = token_data.get("access_token")
+        expires_in = token_data.get("expires_in")
+        expires_at = datetime.utcnow() + timedelta(seconds=expires_in)
+
+        # 2. 获取用户信息以填充 account_name
+        user_info_url = "https://api.linkedin.com/v2/userinfo"
+        headers = {"Authorization": f"Bearer {access_token}"}
+        user_resp = await client.get(user_info_url, headers=headers)
+        account_name = "LinkedIn User"
+        if user_resp.status_code == 200:
+            user_info = user_resp.json()
+            account_name = user_info.get("name") or f"{user_info.get('given_name', '')} {user_info.get('family_name', '')}".strip()
     
-    # Save to DB
+    # 3. Save to DB
     conn = db.query(SocialConnection).filter(SocialConnection.user_id == current_user.id, SocialConnection.platform == "linkedin").first()
     if not conn:
         conn = SocialConnection(user_id=current_user.id, platform="linkedin")
@@ -438,26 +480,36 @@ async def linkedin_callback(code: str = Form(...), current_user: User = Depends(
     
     conn.access_token = access_token
     conn.expires_at = expires_at
-    conn.account_name = "Linked Account" # Ideally fetch profile info to get name
+    conn.account_name = account_name
     db.commit()
     
-    return {"status": "connected"}
+    return {"status": "connected", "account_name": account_name}
 
 @app.get("/auth/instagram/url")
 def instagram_auth_url():
     # Using Facebook Login for Instagram Graph API
     client_id = os.getenv("INSTAGRAM_CLIENT_ID") # Facebook App ID
-    redirect_uri = "http://localhost:5173/settings/callback/instagram"
+    if not client_id:
+        raise HTTPException(status_code=500, detail="Missing INSTAGRAM_CLIENT_ID")
+    redirect_uri = _get_redirect_uri("instagram")
     scope = "instagram_basic,instagram_content_publish,pages_show_list,pages_read_engagement"
     state = "random_state_string"
-    url = f"https://www.facebook.com/v18.0/dialog/oauth?client_id={client_id}&redirect_uri={redirect_uri}&state={state}&scope={scope}"
+    params = {
+        "client_id": client_id,
+        "redirect_uri": redirect_uri,
+        "state": state,
+        "scope": scope,
+    }
+    url = f"https://www.facebook.com/v18.0/dialog/oauth?{urlencode(params)}"
     return {"url": url}
 
 @app.post("/auth/instagram/callback")
 async def instagram_callback(code: str = Form(...), current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     client_id = os.getenv("INSTAGRAM_CLIENT_ID")
     client_secret = os.getenv("INSTAGRAM_CLIENT_SECRET")
-    redirect_uri = "http://localhost:5173/settings/callback/instagram"
+    if not client_id or not client_secret:
+        raise HTTPException(status_code=500, detail="Missing INSTAGRAM_CLIENT_ID or INSTAGRAM_CLIENT_SECRET")
+    redirect_uri = _get_redirect_uri("instagram")
     
     # Exchange code for token
     token_url = "https://graph.facebook.com/v18.0/oauth/access_token"
