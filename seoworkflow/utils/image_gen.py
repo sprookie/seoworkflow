@@ -119,14 +119,16 @@ def generate_image(
             
             # Check for images in the special 'images' field (OpenRouter/Provider specific)
             if message.get("images"):
-                for i, image in enumerate(message["images"]):
-                    if isinstance(image, dict) and "image_url" in image:
-                         image_url = image["image_url"]["url"]
-                         saved_file = save_base64_image(image_url, f"{output_prefix}_{i}")
-                         if saved_file:
-                             saved_files.append(saved_file)
-            # Fallback: sometimes the content itself might contain a URL (less likely for this model but good to have)
-            elif message.get("content") and "http" in message.get("content"):
+                # Take only the first image to avoid duplicates/candidates
+                image = message["images"][0]
+                if isinstance(image, dict) and "image_url" in image:
+                    image_url = image["image_url"]["url"]
+                    # Use a clean filename without an extra index if we only want one
+                    saved_file = save_base64_image(image_url, f"{output_prefix}")
+                    if saved_file:
+                        saved_files.append(saved_file)
+            # Fallback: check for content if no 'images' field
+            elif message.get("content") and "data:image" in message.get("content"):
                 # Very basic check, normally wouldn't rely on parsing content for URLs without regex
                 pass
                 

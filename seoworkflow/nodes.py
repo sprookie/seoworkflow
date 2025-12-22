@@ -572,28 +572,27 @@ async def n9c_auto_generate_images(state: BlogState, runtime) -> BlogState:
          print("[ERROR] No API Key found for image generation")
          return {"logs": ["n9c_自动配图(失败:无Key)"]}
 
-    # 2. Generate images
+    # 2. Generate images in parallel
+    tasks = []
     for i, p in enumerate(prompts):
-        try:
-            # We need a unique prefix
-            t_id = state.get("task_id", "unk").replace("-", "")[:8]
-            # Output dir: seoworkflow/generated_images is not standard, usually backend uses ./
-            # backend_server.py uses GENERATED_DIR = "."
-            # image_gen.py saves to output_prefix + index + ext
-            
-            # Let's assume we run from root
-            prefix = f"generated_img_{t_id}_{i}"
-            
-            paths = await asyncio.to_thread(
-                generate_image,
-                prompt=p,
-                api_key=api_key,
-                output_prefix=prefix
-            )
-            if paths:
-                generated_paths.extend(paths)
-        except Exception as e:
-            print(f"[ERROR] Image gen failed for prompt '{p}': {e}")
+        t_id = state.get("task_id", "unk").replace("-", "")[:8]
+        prefix = f"generated_img_{t_id}_{i}"
+        
+        tasks.append(asyncio.to_thread(
+            generate_image,
+            prompt=p,
+            api_key=api_key,
+            output_prefix=prefix
+        ))
+    
+    # Run all image generation tasks concurrently
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+    
+    for i, res in enumerate(results):
+        if isinstance(res, Exception):
+            print(f"[ERROR] Image gen failed for prompt {i}: {res}")
+        elif res:
+            generated_paths.extend(res)
             
     return {
         "image_prompts": prompts,
