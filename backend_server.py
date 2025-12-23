@@ -540,6 +540,42 @@ async def instagram_callback(code: str = Form(...), current_user: User = Depends
     
     return {"status": "connected"}
 
+@app.post("/auth/notion/save")
+async def save_notion_key(api_key: str = Form(...), page_id: str = Form(...), current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    # Verify key validity by retrieving bot user info
+    async with httpx.AsyncClient() as client:
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Notion-Version": "2022-06-28"
+        }
+        resp = await client.get("https://api.notion.com/v1/users/me", headers=headers)
+        if resp.status_code != 200:
+             raise HTTPException(status_code=400, detail="Invalid Notion API Key")
+        
+        bot_info = resp.json()
+        bot_name = bot_info.get("name", "Notion Bot")
+
+    conn = db.query(SocialConnection).filter(SocialConnection.user_id == current_user.id, SocialConnection.platform == "notion").first()
+    if not conn:
+        conn = SocialConnection(user_id=current_user.id, platform="notion")
+        db.add(conn)
+    
+    conn.access_token = api_key
+    conn.account_id = page_id # Using account_id to store the target page/database ID
+    conn.account_name = bot_name
+    conn.connected = True
+    db.commit()
+    
+    return {"status": "connected", "account_name": bot_name}
+
+@app.post("/auth/notion/disconnect")
+async def disconnect_notion(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    conn = db.query(SocialConnection).filter(SocialConnection.user_id == current_user.id, SocialConnection.platform == "notion").first()
+    if conn:
+        db.delete(conn)
+        db.commit()
+    return {"status": "disconnected"}
+
 @app.get("/api/social/connections")
 def get_social_connections(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     conns = db.query(SocialConnection).filter(SocialConnection.user_id == current_user.id).all()
@@ -597,6 +633,16 @@ async def start_workflow(req: WorkflowStartRequest, current_user: User = Depends
     db_thread.status = "running"
     db.commit()
     
+    # Prepare social tokens
+    social_tokens = {}
+    connections = db.query(SocialConnection).filter(SocialConnection.user_id == current_user.id).all()
+    for conn in connections:
+        if conn.platform == "notion":
+            # Special handling for Notion: pack token + page_id
+            social_tokens[conn.platform] = f"{conn.access_token}:::{conn.account_id}"
+        else:
+            social_tokens[conn.platform] = conn.access_token
+
     input_state = {
         "product_name": req.product_name,
         "main_keyword": req.main_keyword,
@@ -609,6 +655,7 @@ async def start_workflow(req: WorkflowStartRequest, current_user: User = Depends
         "linkedin_competitors": req.linkedin_competitors,
         "target_audience_persona": req.target_audience_persona,
         "auto_generate_images": req.auto_generate_images,
+        "social_tokens": social_tokens # Inject tokens
     }
     
     # --- LangGraph SDK Integration ---

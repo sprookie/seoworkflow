@@ -624,7 +624,7 @@ async def n10_human_edit_and_confirm(state: BlogState) -> BlogState:
 
 
 async def n11_publish_and_archive(state: BlogState, runtime) -> BlogState:
-    from seoworkflow.utils.social_publisher import publish_to_linkedin, publish_to_instagram
+    from seoworkflow.utils.social_publisher import publish_to_linkedin, publish_to_instagram, publish_to_notion
     import os
     
     # 1. Get Social Connection info from state (passed from backend or need to fetch?)
@@ -638,6 +638,8 @@ async def n11_publish_and_archive(state: BlogState, runtime) -> BlogState:
     social_tokens = state.get("social_tokens", {})
     final_article = state.get("final_article", "")
     images = state.get("generated_images", [])
+    product_name = state.get("product_name", "Untitled")
+    main_keyword = state.get("main_keyword", "")
     
     # Simple logic: extract first image if available
     first_image = images[0] if images else None
@@ -669,4 +671,31 @@ async def n11_publish_and_archive(state: BlogState, runtime) -> BlogState:
         else:
              logs.append("Instagram 发布跳过 (需公网图片URL)")
     
+    # Notion
+    if "notion" in social_tokens:
+        notion_token = social_tokens["notion"]
+        # In backend_server.py, we store the target page_id in 'account_id' field of connection
+        # But here in state, social_tokens is just a dict of tokens.
+        # We need to pass the page_id as well.
+        # FIX: social_tokens should be a dict of dicts or we pass a separate config?
+        # Let's assume social_tokens["notion"] = "token:page_id" convention for simplicity in this MVP
+        # OR better, update backend to pass it separately.
+        # Let's parse it: "token:::page_id"
+        
+        token_parts = notion_token.split(":::")
+        if len(token_parts) == 2:
+            r_token, r_page_id = token_parts
+            logs.append("正在发布到 Notion...")
+            title = f"{product_name} - {main_keyword}"
+            success = await publish_to_notion(
+                access_token=r_token,
+                parent_id=r_page_id,
+                title=title,
+                content=final_article,
+                image_path=first_image
+            )
+            logs.append(f"Notion 发布{'成功' if success else '失败'}")
+        else:
+            logs.append("Notion 配置格式错误 (跳过)")
+
     return {"logs": logs}

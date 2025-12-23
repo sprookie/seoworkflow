@@ -596,12 +596,26 @@ const WorkflowPage: React.FC = () => {
                            </div>
                         ) : result ? (
                           <div className="space-y-6">
-                            {result.final_topic && (
+                            {/* Title Display Logic: Prefer H1 from Markdown, fallback to Topic Title */}
+                            {(result.final_article && result.final_article.includes('# ')) || result.final_topic ? (
                               <div className="p-4 bg-blue-50 rounded-lg border border-blue-100">
                                 <span className="text-xs font-bold text-blue-600 uppercase">Topic</span>
-                                <h3 className="font-bold text-gray-900 mt-1 text-lg">{result.final_topic.title}</h3>
+                                <h3 className="font-bold text-gray-900 mt-1 text-lg">
+                                  {(() => {
+                                    // 1. Try to extract H1 from markdown content
+                                    if (typeof result.final_article === 'string') {
+                                      const h1Match = result.final_article.match(/^#\s+(.+)$/m);
+                                      if (h1Match) return h1Match[1].trim();
+                                    }
+                                    // 2. Fallback to Topic Object
+                                    if (result.final_topic?.title) return result.final_topic.title;
+                                    
+                                    // 3. Fallback
+                                    return "Generated Article";
+                                  })()}
+                                </h3>
                               </div>
-                            )}
+                            ) : null}
                             
                             {result.final_article && (
                               <div className="flex flex-col h-[600px]">

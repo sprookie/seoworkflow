@@ -163,3 +163,125 @@ async def publish_to_instagram(access_token: str, text: str, image_url: str):
         else:
             logger.error(f"Failed to publish to Instagram: {final_resp.text}")
             return False
+
+async def publish_to_notion(access_token: str, parent_id: str, title: str, content: str, image_path: str = None):
+    """
+    Publish content to a Notion Page or Database.
+    If parent_id is a Database, creates a new Page inside it.
+    If parent_id is a Page, appends blocks to it.
+    """
+    timeout = httpx.Timeout(30.0, connect=10.0) # Increase timeout
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        headers = {
+            "Authorization": f"Bearer {access_token}",
+            "Notion-Version": "2022-06-28",
+            "Content-Type": "application/json"
+        }
+
+        # 1. Determine if parent is Database or Page
+        # We assume Database for creating new blog entries usually, but handle both.
+        try:
+            obj_resp = await client.get(f"https://api.notion.com/v1/databases/{parent_id}", headers=headers)
+            is_database = obj_resp.status_code == 200
+        except httpx.ConnectTimeout:
+            logger.error("Notion API Connection Timeout (Check Parent ID)")
+            return False
+
+        # Prepare blocks
+        # Split content by paragraphs roughly
+        paragraphs = [p for p in content.split('\n') if p.strip()]
+        
+        # Notion Block Limit per request is 100. We should batch if content is long.
+        # But for creation, we can only pass children once.
+        # Strategy: Create page with first batch (Header + Image + First few paras), then append children.
+        
+        all_blocks = []
+        
+        # Add Image Block first if exists
+        if image_path and image_path.startswith("http"):
+             all_blocks.append({
+                "object": "block",
+                "type": "image",
+                "image": {
+                    "type": "external",
+                    "external": {"url": image_path}
+                }
+            })
+
+        for p in paragraphs:
+            # Chunk long paragraphs to 2000 chars limit
+            if len(p) > 2000:
+                chunks = [p[i:i+2000] for i in range(0, len(p), 2000)]
+                for c in chunks:
+                    all_blocks.append({
+                        "object": "block",
+                        "type": "paragraph",
+                        "paragraph": {
+                            "rich_text": [{"type": "text", "text": {"content": c}}]
+                        }
+                    })
+            else:
+                all_blocks.append({
+                    "object": "block",
+                    "type": "paragraph",
+                    "paragraph": {
+                        "rich_text": [{"type": "text", "text": {"content": p}}]
+                    }
+                })
+
+        # Batch 1: Initial Creation (Max 100 blocks, safely take 50)
+        initial_blocks = all_blocks[:50]
+        remaining_blocks = all_blocks[50:]
+
+        page_id = None
+        
+        try:
+            if is_database:
+                # Create Page in Database
+                body = {
+                    "parent": {"database_id": parent_id},
+                    "properties": {
+                        "Name": { 
+                            "title": [{"text": {"content": title}}]
+                        }
+                    },
+                    "children": initial_blocks
+                }
+                url = "https://api.notion.com/v1/pages"
+            else:
+                # Create Sub-Page
+                body = {
+                    "parent": {"page_id": parent_id},
+                    "properties": {
+                        "title": [{"text": {"content": title}}]
+                    },
+                    "children": initial_blocks
+                }
+                url = "https://api.notion.com/v1/pages"
+
+            resp = await client.post(url, json=body, headers=headers)
+            
+            if resp.status_code != 200:
+                logger.error(f"Failed to create Notion page: {resp.text}")
+                return False
+                
+            page_id = resp.json().get("id")
+            
+            # Batch Append Remaining Blocks
+            if remaining_blocks and page_id:
+                append_url = f"https://api.notion.com/v1/blocks/{page_id}/children"
+                
+                # Split remaining into chunks of 100
+                batch_size = 100
+                for i in range(0, len(remaining_blocks), batch_size):
+                    batch = remaining_blocks[i:i+batch_size]
+                    await client.patch(append_url, json={"children": batch}, headers=headers)
+                    # Small delay to be nice to API
+                    await asyncio.sleep(0.5)
+
+            logger.info("Successfully published to Notion (Full Content)")
+            return True
+
+        except Exception as e:
+            logger.error(f"Notion Publish Error: {str(e)}")
+            return False
