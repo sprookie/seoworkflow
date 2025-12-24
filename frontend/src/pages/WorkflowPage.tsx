@@ -1,7 +1,114 @@
 import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
-import { Play, Loader2, FileText, CheckCircle, Plus, Trash2, RefreshCw, Wand2, Image as ImageIcon, Download, Edit2, X } from 'lucide-react';
+import { Play, Loader2, FileText, CheckCircle, Plus, Trash2, RefreshCw, Wand2, Image as ImageIcon, Download, Edit2, X, Eye, Code } from 'lucide-react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import { useAuth } from '../context/AuthContext';
+
+// --- Markdown Editor / Viewer Component ---
+const MarkdownEditor: React.FC<{
+  value: string;
+  onChange?: (v: string) => void;
+  placeholder?: string;
+  readOnly?: boolean;
+  defaultMode?: 'write' | 'preview';
+  className?: string;
+}> = ({ value, onChange, placeholder, readOnly = false, defaultMode = 'write', className = '' }) => {
+  const [mode, setMode] = useState<'write' | 'preview'>(defaultMode);
+
+  // Dynamic classes based on mode
+  // Write mode: Fixed height (passed via className or default), internal scroll
+  // Preview mode: Auto height (grows with content), page scroll
+  const containerClasses = `flex flex-col border rounded-lg bg-white shadow-sm ${
+    mode === 'write' 
+      ? `overflow-hidden ${className || 'h-[600px]'}` 
+      : 'min-h-[500px]'
+  }`;
+
+  return (
+    <div className={containerClasses}>
+      <div className="bg-gray-50 border-b px-4 py-2 flex items-center gap-2 text-sm text-gray-600 justify-between flex-shrink-0">
+        <div className="flex items-center gap-1 bg-gray-200 p-1 rounded-lg">
+          <button
+            onClick={() => setMode('write')}
+            className={`flex items-center gap-2 px-3 py-1.5 rounded-md transition-all ${
+              mode === 'write'
+                ? 'bg-white text-blue-600 shadow-sm font-medium'
+                : 'text-gray-500 hover:text-gray-700'
+            }`}
+          >
+            <Code size={14} />
+            {readOnly ? 'Source' : 'Write'}
+          </button>
+          <button
+            onClick={() => setMode('preview')}
+            className={`flex items-center gap-2 px-3 py-1.5 rounded-md transition-all ${
+              mode === 'preview'
+                ? 'bg-white text-blue-600 shadow-sm font-medium'
+                : 'text-gray-500 hover:text-gray-700'
+            }`}
+          >
+            <Eye size={14} />
+            Preview
+          </button>
+        </div>
+        
+        {!readOnly && mode === 'write' && (
+           <div className="text-xs text-gray-400 hidden sm:block">Markdown Supported</div>
+        )}
+      </div>
+
+      <div className={`flex-1 bg-white relative ${mode === 'write' ? 'overflow-auto' : ''}`}>
+        {mode === 'write' ? (
+          <textarea
+            value={value}
+            onChange={(e) => onChange && onChange(e.target.value)}
+            className="w-full h-full p-4 font-mono text-sm resize-none focus:outline-none focus:bg-blue-50/10 transition-colors min-h-[400px]"
+            placeholder={placeholder}
+            spellCheck={false}
+            readOnly={readOnly}
+          />
+        ) : (
+          <div className="p-8 prose prose-blue max-w-none prose-headings:font-bold prose-h1:text-3xl prose-h2:text-2xl prose-a:text-blue-600 hover:prose-a:underline break-words">
+            <ReactMarkdown 
+              remarkPlugins={[remarkGfm]}
+              components={{
+                img: ({node, ...props}) => <img {...props} className="max-w-full h-auto rounded-lg shadow-sm my-6 mx-auto" />,
+                h1: ({node, ...props}) => <h1 {...props} className="text-3xl font-bold mt-8 mb-6 text-gray-900 border-b pb-2" />,
+                h2: ({node, ...props}) => <h2 {...props} className="text-2xl font-bold mt-8 mb-4 text-gray-800" />,
+                h3: ({node, ...props}) => <h3 {...props} className="text-xl font-bold mt-6 mb-3 text-gray-800" />,
+                ul: ({node, ...props}) => <ul {...props} className="list-disc pl-6 my-4 space-y-2" />,
+                ol: ({node, ...props}) => <ol {...props} className="list-decimal pl-6 my-4 space-y-2" />,
+                li: ({node, ...props}) => <li {...props} className="text-gray-700 leading-relaxed" />,
+                p: ({node, ...props}) => <p {...props} className="my-4 text-gray-700 leading-relaxed text-base" />,
+                a: ({node, ...props}) => <a {...props} className="text-blue-600 hover:underline font-medium" target="_blank" rel="noopener noreferrer" />,
+                table: ({node, ...props}) => <div className="overflow-x-auto my-6 border rounded-lg shadow-sm"><table {...props} className="min-w-full divide-y divide-gray-200" /></div>,
+                th: ({node, ...props}) => <th {...props} className="px-4 py-3 bg-gray-50 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider" />,
+                td: ({node, ...props}) => <td {...props} className="px-4 py-3 whitespace-nowrap text-sm text-gray-600 border-t" />,
+                blockquote: ({node, ...props}) => <blockquote {...props} className="border-l-4 border-blue-500 bg-blue-50 pl-4 py-2 italic text-gray-700 my-6 rounded-r-lg" />,
+                code: ({node, ...props}) => {
+                    // @ts-ignore
+                    const inline = props.inline || !String(props.children).includes('\n');
+                    return inline 
+                        ? <code {...props} className="bg-gray-100 px-1.5 py-0.5 rounded text-sm font-mono text-pink-500 font-medium" />
+                        : <code {...props} className="block bg-gray-900 text-gray-100 p-4 rounded-lg overflow-x-auto font-mono text-sm my-6 shadow-md" />;
+                }
+              }}
+            >
+              {value}
+            </ReactMarkdown>
+          </div>
+        )}
+      </div>
+
+      {mode === 'write' && (
+        <div className="bg-gray-50 border-t px-4 py-1 text-xs text-gray-400 text-right flex-shrink-0">
+          {value.length} characters
+        </div>
+      )}
+    </div>
+  );
+};
 
 interface WorkflowInput {
   product_name: string;
@@ -103,32 +210,7 @@ const WorkflowPage: React.FC = () => {
     }
   };
   
-  // Markdown Editor Component (Simple Version)
-  // Defined outside component or memoized to prevent re-renders losing focus
-  const MarkdownEditor = React.useCallback(({ value, onChange, placeholder }: { value: string, onChange: (v: string) => void, placeholder?: string }) => {
-      return (
-          <div className="flex flex-col h-full border rounded-lg overflow-hidden bg-white shadow-sm">
-              <div className="bg-gray-50 border-b px-4 py-2 flex items-center gap-2 text-sm text-gray-600">
-                  <span className="font-bold">Markdown Editor</span>
-                  <div className="h-4 w-px bg-gray-300 mx-2"></div>
-                  <button className="hover:text-blue-600">Bold</button>
-                  <button className="hover:text-blue-600">Italic</button>
-                  <button className="hover:text-blue-600">H1</button>
-                  <button className="hover:text-blue-600">Link</button>
-              </div>
-              <textarea
-                  value={value}
-                  onChange={(e) => onChange(e.target.value)}
-                  className="flex-1 w-full p-4 font-mono text-sm resize-none focus:outline-none focus:bg-blue-50/10 transition-colors"
-                  placeholder={placeholder}
-                  spellCheck={false}
-              />
-              <div className="bg-gray-50 border-t px-4 py-1 text-xs text-gray-400 text-right">
-                  {value.length} characters
-              </div>
-          </div>
-      );
-  }, []);
+
 
   // Fetch threads on mount
   useEffect(() => {
@@ -548,9 +630,9 @@ const WorkflowPage: React.FC = () => {
                   </div>
                </div>
                
-               <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
+               <div className="flex flex-col gap-8">
                    {/* Logs Panel */}
-                   <div className="bg-white rounded-xl shadow-sm border border-gray-100 flex flex-col h-[600px]">
+                   <div className="bg-white rounded-xl shadow-sm border border-gray-100 flex flex-col h-[400px]">
                      <div className="p-4 border-b bg-gray-50 font-medium text-gray-700">Execution Logs</div>
                      <div className="flex-1 bg-gray-900 p-4 overflow-y-auto font-mono text-sm text-green-400">
                        {logs.length > 0 ? (
@@ -627,13 +709,15 @@ const WorkflowPage: React.FC = () => {
                             ) : null}
                             
                             {result.final_article && (
-                              <div className="flex flex-col h-[600px]">
+                              <div className="flex flex-col">
                                   <h4 className="font-bold text-gray-700 mb-2">Final Article</h4>
                                   <div className="flex-1">
                                        <MarkdownEditor
                                            value={typeof result.final_article === 'string' ? result.final_article : JSON.stringify(result.final_article, null, 2)}
                                            onChange={() => {}} 
                                            placeholder="Final result"
+                                           readOnly={true}
+                                           defaultMode="preview"
                                        />
                                   </div>
                               </div>
