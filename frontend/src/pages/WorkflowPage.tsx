@@ -18,11 +18,11 @@ const MarkdownEditor: React.FC<{
 
   // Dynamic classes based on mode
   // Write mode: Fixed height (passed via className or default), internal scroll
-  // Preview mode: Auto height (grows with content), page scroll
+  // Preview mode: Auto height (grows with content) unless constrained, page scroll
   const containerClasses = `flex flex-col border rounded-lg bg-white shadow-sm ${
     mode === 'write' 
       ? `overflow-hidden ${className || 'h-[600px]'}` 
-      : 'min-h-[500px]'
+      : `overflow-auto ${className || 'min-h-[500px]'}`
   }`;
 
   return (
@@ -667,11 +667,12 @@ const WorkflowPage: React.FC = () => {
                                    </div>
                                </div>
                                
-                               <div className="h-[500px]">
+                               <div className="flex-col">
                                    <MarkdownEditor
                                        value={editedArticle}
                                        onChange={setEditedArticle}
                                        placeholder="Edit article here..."
+                                       className="h-[600px]"
                                    />
                                </div>
 

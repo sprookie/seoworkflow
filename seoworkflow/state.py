@@ -4,6 +4,22 @@ from pydantic import BaseModel, Field
 from operator import add
 
 
+def deduplicate_merge(left: Optional[List[str]], right: Optional[List[str]]) -> List[str]:
+    if left is None:
+        left = []
+    if right is None:
+        right = []
+    
+    # Preserve order of left, append non-duplicate items from right
+    existing = set(left)
+    result = list(left)
+    for item in right:
+        if item not in existing:
+            result.append(item)
+            existing.add(item)
+    return result
+
+
 class BlogState(TypedDict, total=False):
     schema_version: int  # P1-2: Schema Versioning (default: 1)
     task_id: str
@@ -52,7 +68,7 @@ class BlogState(TypedDict, total=False):
     improvement_suggestions: List[str]
     evaluation_raw: Any
     user_revision_prompt: Optional[str]
-    logs: Annotated[List[str], add]
+    logs: Annotated[List[str], deduplicate_merge]
     auto_generate_images: Optional[bool]
     image_prompts: Optional[List[str]]
     generated_images: Optional[List[str]]

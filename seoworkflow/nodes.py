@@ -574,6 +574,7 @@ async def n9c_auto_generate_images(state: BlogState, runtime) -> BlogState:
 
     # Ensure output directory exists
     output_dir = "generated_images"
+    os.makedirs(output_dir, exist_ok=True)
 
     tasks = []
     for i, p in enumerate(prompts):
