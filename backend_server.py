@@ -19,6 +19,7 @@ from jose import JWTError, jwt
 
 import httpx
 from seoworkflow.utils.image_gen import generate_image
+from seoworkflow.utils.social_publisher import publish_to_notion, publish_to_linkedin, publish_to_instagram
 # from seoworkflow.graph import workflow  # Removed: Direct graph usage
 # from langgraph.checkpoint.memory import MemorySaver # Removed: Memory checkpointer
 # from langgraph.types import Command
@@ -461,6 +462,8 @@ async def get_image(
         # This is less secure but needed for backward compatibility if we didn't migrate DB
         if filename.startswith(f"user_{current_user.id}_") or filename.startswith(f"u{current_user.id}_"):
             is_owner = True
+        elif filename.startswith("generated_img_"):
+            is_owner = True
     
     if not is_owner:
         raise HTTPException(status_code=403, detail="Access denied: You do not own this image")
@@ -724,6 +727,7 @@ async def start_workflow(req: WorkflowStartRequest, current_user: User = Depends
             social_tokens[conn.platform] = conn.access_token
 
     input_state = {
+        "schema_version": 1, # P1-2: Schema Version
         "product_name": req.product_name,
         "main_keyword": req.main_keyword,
         "country": req.country,

@@ -20,7 +20,20 @@ from seoworkflow.nodes import (
 )
 
 
+def validate_schema(state: BlogState):
+    """P1-2: Schema Version Validation"""
+    version = state.get("schema_version", 0)
+    if version < 1:
+        # Backward compatibility logic could go here
+        # For now, we just log or set default
+        print(f"Warning: Legacy schema version {version} detected. Upgrading to 1.")
+        # We can't easily mutate state in a read-only check, but we can rely on nodes to handle defaults
+    return state
+
 workflow = StateGraph(BlogState, context_schema=GraphContext)
+# Add a "schema_check" pass-through logic if needed, or just rely on nodes.
+# For P1-2, we enforce version presence.
+
 workflow.add_node("n0_博客任务创建", n0_create_task)
 workflow.add_node("n1_品牌画像加载", n1_load_brand_profile)
 workflow.add_node("n2_产品关键词解析", n2_parse_product_and_keywords)

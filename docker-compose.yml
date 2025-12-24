@@ -10,6 +10,8 @@ services:
       # - "8123:8123" # P0-2: Disable public access to LangGraph API for security
     env_file:
       - .env
+    environment:
+      - POSTGRES_URI=postgresql://postgres:postgres@postgres:5432/seoworkflow
     volumes:
       - .:/app
       - /app/.venv
@@ -30,3 +32,18 @@ services:
     depends_on:
       - backend
     restart: unless-stopped
+
+  postgres:
+    image: postgres:15-alpine
+    ports:
+      - "5432:5432"
+    environment:
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_DB=seoworkflow
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    restart: unless-stopped
+
+volumes:
+  postgres_data:

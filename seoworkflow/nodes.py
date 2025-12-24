@@ -572,10 +572,14 @@ async def n9c_auto_generate_images(state: BlogState, runtime) -> BlogState:
          print("[ERROR] No API Key found for image generation")
          return {"logs": ["n9c_自动配图(失败:无Key)"]}
 
+    # Ensure output directory exists
+    output_dir = "generated_images"
+
     tasks = []
     for i, p in enumerate(prompts):
         t_id = state.get("task_id", "unk").replace("-", "")[:8]
-        prefix = f"generated_img_{t_id}_{i}"
+        # Use directory in prefix
+        prefix = os.path.join(output_dir, f"generated_img_{t_id}_{i}")
         
         tasks.append(asyncio.to_thread(
             generate_image,

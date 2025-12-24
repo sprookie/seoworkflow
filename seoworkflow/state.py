@@ -5,6 +5,7 @@ from operator import add
 
 
 class BlogState(TypedDict, total=False):
+    schema_version: int  # P1-2: Schema Versioning (default: 1)
     task_id: str
     app_type: Optional[str]  # "seo_blog" or "linkedin"
     client_id: Optional[str]
