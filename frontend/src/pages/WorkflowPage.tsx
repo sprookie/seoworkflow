@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
 import { Play, Loader2, FileText, CheckCircle, Plus, Trash2, RefreshCw, Wand2, Image as ImageIcon, Download, Edit2, X } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 
 interface WorkflowInput {
   product_name: string;
@@ -26,6 +27,7 @@ interface Thread {
 }
 
 const WorkflowPage: React.FC = () => {
+  const { token } = useAuth();
   const [threads, setThreads] = useState<Thread[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [input, setInput] = useState<WorkflowInput>({
@@ -56,11 +58,13 @@ const WorkflowPage: React.FC = () => {
   const [imageVersions, setImageVersions] = useState<Record<string, number>>({});
   const [cacheSeed] = useState(() => Date.now());
 
-  // Helper to get image URL
+  // Helper to get image URL with token
   const getImageUrl = (path: string) => {
     const filename = path.split(/[\\/]/).pop();
     const v = imageVersions[path] ?? cacheSeed;
-    return `/api/images/image/${filename}?v=${encodeURIComponent(String(v))}`;
+    // Add token for secure access
+    const tokenParam = token ? `&token=${encodeURIComponent(token)}` : '';
+    return `/api/images/image/${filename}?v=${encodeURIComponent(String(v))}${tokenParam}`;
   };
 
   const handleImageGenerate = async () => {
@@ -270,7 +274,12 @@ const WorkflowPage: React.FC = () => {
               final_article: editedArticle
           });
           setInterrupt(null); 
-          // Polling will continue
+          
+          // Restart polling if stopped
+          if (!pollIntervalRef.current) {
+            fetchThreadState(activeThreadId);
+            pollIntervalRef.current = setInterval(() => fetchThreadState(activeThreadId), 3000);
+          }
       } catch (err) {
           console.error("Failed to resume", err);
           alert("Failed to resume workflow");

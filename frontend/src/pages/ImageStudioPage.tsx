@@ -1,8 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
-import { Upload, Image as ImageIcon, Wand2, Download, Edit2, X } from 'lucide-react';
+import { Upload, Image as ImageIcon, Wand2, Download, X, Loader2 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 
 const ImageStudioPage: React.FC = () => {
+  const { token } = useAuth();
   const [prompt, setPrompt] = useState('');
   const [selectedImage, setSelectedImage] = useState<string | null>(null);
   const [generatedImages, setGeneratedImages] = useState<string[]>([]);
@@ -15,6 +17,14 @@ const ImageStudioPage: React.FC = () => {
   useEffect(() => {
     fetchGallery();
   }, []);
+
+  const getImageUrl = (path: string) => {
+    const filename = path.split(/[\\/]/).pop();
+    const v = imageVersions[path] ?? cacheSeed;
+    // Add token for secure access
+    const tokenParam = token ? `&token=${encodeURIComponent(token)}` : '';
+    return `/api/images/image/${filename}?v=${encodeURIComponent(String(v))}${tokenParam}`;
+  };
 
   const fetchGallery = async () => {
     try {
@@ -94,16 +104,8 @@ const ImageStudioPage: React.FC = () => {
   };
 
   // Helper to get image URL (proxied)
-  const getImageUrl = (path: string) => {
-    // If it's an absolute path, we need to convert it to a serve-able URL
-    // Our backend API serves /image/{filename}
-    // We assume the filename is just the basename for simplicity if stored in root/upload
-    // But our backend returns absolute paths.
-    // We'll extract the filename.
-    const filename = path.split(/[\\/]/).pop();
-    const v = imageVersions[path] ?? cacheSeed;
-    return `/api/images/image/${filename}?v=${encodeURIComponent(String(v))}`;
-  };
+  // Removed duplicate definition
+  // const getImageUrl = (path: string) => { ... } is already defined above
 
   return (
     <div className="max-w-7xl mx-auto h-[calc(100vh-8rem)] flex flex-col">
@@ -206,30 +208,29 @@ const ImageStudioPage: React.FC = () => {
               </div>
             ) : (
               <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
-                {generatedImages.map((path, idx) => (
-                  <div key={idx} className="group relative rounded-lg overflow-hidden border bg-gray-50 aspect-square">
+                {generatedImages.map((img, idx) => (
+                  <div key={idx} className="relative aspect-square bg-gray-50 rounded-lg overflow-hidden border border-gray-100 group">
                     <img 
-                      src={getImageUrl(path)} 
-                      alt={`Generated ${idx}`} 
+                      src={getImageUrl(img)}
+                      alt={`Gallery ${idx}`}
                       className="w-full h-full object-cover"
                     />
-                    
-                    {/* Overlay Actions */}
-                    <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-3 backdrop-blur-sm">
+                    <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2">
                       <button 
-                        onClick={() => window.open(getImageUrl(path), '_blank')}
-                        className="p-2 bg-white/10 hover:bg-white/20 text-white rounded-full backdrop-blur-md"
-                        title="Download/View"
+                        onClick={() => setSelectedImage(img)}
+                        className="p-2 bg-white rounded-full text-purple-600 hover:bg-purple-50 transition-colors"
+                        title="Use as Input"
+                      >
+                        <Wand2 size={18} />
+                      </button>
+                      <a 
+                        href={getImageUrl(img)}
+                        download
+                        className="p-2 bg-white rounded-full text-blue-600 hover:bg-blue-50 transition-colors"
+                        title="Download"
                       >
                         <Download size={18} />
-                      </button>
-                      <button 
-                        onClick={() => setSelectedImage(path)}
-                        className="p-2 bg-white/10 hover:bg-white/20 text-white rounded-full backdrop-blur-md"
-                        title="Edit / Use as Input"
-                      >
-                        <Edit2 size={18} />
-                      </button>
+                      </a>
                     </div>
                   </div>
                 ))}
@@ -242,12 +243,5 @@ const ImageStudioPage: React.FC = () => {
     </div>
   );
 };
-
-// Loader Component
-const Loader2 = ({ className }: { className?: string }) => (
-  <svg className={className} width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M21 12a9 9 0 1 1-6.219-8.56" />
-  </svg>
-);
 
 export default ImageStudioPage;

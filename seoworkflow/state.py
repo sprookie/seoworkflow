@@ -55,8 +55,8 @@ class BlogState(TypedDict, total=False):
     auto_generate_images: Optional[bool]
     image_prompts: Optional[List[str]]
     generated_images: Optional[List[str]]
-    social_tokens: Optional[Dict[str, str]] # {"linkedin": "token", "instagram": "token"}
-
+    # social_tokens removed for security (P0-1)
+    
     # LinkedIn Specific Fields
     linkedin_competitors: Optional[List[str]]  # URLs
     target_audience_persona: Optional[str]

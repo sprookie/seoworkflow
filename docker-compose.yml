@@ -7,7 +7,7 @@ services:
       dockerfile: Dockerfile.backend
     ports:
       - "8000:8000"
-      - "8123:8123"
+      # - "8123:8123" # P0-2: Disable public access to LangGraph API for security
     env_file:
       - .env
     volumes:

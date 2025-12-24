@@ -35,10 +35,15 @@ ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 30  # Short-lived access token
 REFRESH_TOKEN_EXPIRE_DAYS = 7     # Long-lived refresh token
 LANGGRAPH_URL = os.getenv("LANGGRAPH_URL", "http://localhost:8123") # Default to local dev server
+LANGGRAPH_API_KEY = os.getenv("LANGGRAPH_API_KEY") # P0-2: Service Token
 
 # --- LangGraph Client Setup ---
 # We no longer compile the graph locally. We connect to the deployed LangGraph server.
-lg_client = get_langgraph_client(url=LANGGRAPH_URL)
+if LANGGRAPH_API_KEY:
+    lg_client = get_langgraph_client(url=LANGGRAPH_URL, headers={"X-Api-Key": LANGGRAPH_API_KEY})
+else:
+    lg_client = get_langgraph_client(url=LANGGRAPH_URL)
+
 
 # --- Database Setup ---
 SQLALCHEMY_DATABASE_URL = "sqlite:///./seoworkflow.db"
@@ -182,6 +187,29 @@ async def get_current_user(token: str = Depends(oauth2_scheme), db: Session = De
     if user is None:
         raise credentials_exception
     return user
+
+async def get_current_user_from_query_or_header(
+    token: Optional[str] = None, 
+    authorization: Optional[str] = None,
+    db: Session = Depends(get_db)
+):
+    # Try header first (FastAPI doesn't parse 'Authorization' header automatically if not using OAuth2PasswordBearer in dependency)
+    # But since we can't easily mix OAuth2PasswordBearer (which raises 401 if missing) with optional query param,
+    # we implement custom logic.
+    
+    auth_token = None
+    if authorization:
+        scheme, _, param = authorization.partition(" ")
+        if scheme.lower() == "bearer":
+            auth_token = param
+    
+    if not auth_token and token:
+        auth_token = token
+        
+    if not auth_token:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+        
+    return await get_current_user(token=auth_token, db=db)
 
 # --- App Setup ---
 app = FastAPI(title="SEO Workflow Backend", version="2.0.0")
@@ -327,14 +355,32 @@ def delete_thread(thread_id: str, current_user: User = Depends(get_current_user)
 
 # --- Image Studio ---
 @app.post("/upload")
-async def upload_image(file: UploadFile = File(...), current_user: User = Depends(get_current_user)):
+async def upload_image(file: UploadFile = File(...), current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     try:
-        # Save file
-        file_path = os.path.join(UPLOAD_DIR, f"user_{current_user.id}_{file.filename}")
+        # Generate safe filename with UUID to prevent collision and guessing
+        ext = os.path.splitext(file.filename)[1]
+        if not ext:
+            ext = ".jpg" # Default
+        
+        safe_filename = f"user_{current_user.id}_{uuid.uuid4().hex}{ext}"
+        file_path = os.path.join(UPLOAD_DIR, safe_filename)
+        
         with open(file_path, "wb") as buffer:
             shutil.copyfileobj(file.file, buffer)
+            
+        abs_path = os.path.abspath(file_path)
         
-        return {"filename": file.filename, "filepath": os.path.abspath(file_path)}
+        # Save to DB for ownership tracking
+        db_img = Image(
+            filepath=abs_path, 
+            prompt="User Upload", 
+            user_id=current_user.id
+        )
+        db.add(db_img)
+        db.commit()
+        db.refresh(db_img)
+        
+        return {"filename": safe_filename, "filepath": abs_path, "id": db_img.id}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -378,29 +424,63 @@ def get_user_gallery(current_user: User = Depends(get_current_user), db: Session
     images = db.query(Image).filter(Image.user_id == current_user.id).order_by(Image.created_at.desc()).all()
     return [img.filepath for img in images]
 
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Depends, status, Header
+
 @app.get("/image/{filename}")
-async def get_image(filename: str):
+async def get_image(
+    filename: str, 
+    token: Optional[str] = None, # Query param
+    authorization: Optional[str] = Header(None), # Header
+    db: Session = Depends(get_db)
+):
+    # Authenticate using hybrid method
+    current_user = await get_current_user_from_query_or_header(token, authorization, db)
+    
     # Security check: prevent directory traversal
     if ".." in filename or filename.startswith("/") or filename.startswith("\\"):
          raise HTTPException(status_code=400, detail="Invalid filename")
     
+    # 1. Ownership Check (Strict)
+    # Check if this filename is associated with the current user in DB
+    # We need to search by filename ending because filepath is absolute
+    # This is slightly inefficient but safer. Ideally we store relative path or filename in DB.
+    # For now, since we modified upload/generate to return absolute paths, we check if filepath ends with filename
+    
+    user_image = db.query(Image).filter(
+        Image.user_id == current_user.id,
+        Image.filepath.like(f"%{filename}")
+    ).first()
+
+    # 2. Legacy/Fallback Check (Weak)
+    # If not found in DB (old files), check prefix
+    is_owner = False
+    if user_image:
+        is_owner = True
+    else:
+        # Fallback for old files: check if filename starts with "user_{id}_" or "u{id}_"
+        # This is less secure but needed for backward compatibility if we didn't migrate DB
+        if filename.startswith(f"user_{current_user.id}_") or filename.startswith(f"u{current_user.id}_"):
+            is_owner = True
+    
+    if not is_owner:
+        raise HTTPException(status_code=403, detail="Access denied: You do not own this image")
+
     # Check in allowed dirs
     possible_paths = [
-        filename,
         os.path.join(UPLOAD_DIR, filename),
         os.path.join(GENERATED_DIR, filename)
     ]
     
+    final_path = None
     for p in possible_paths:
         if os.path.exists(p):
-            return FileResponse(p)
-    
-    # Try to match basename if full path was stored
-    # This is a bit hacky, better to store relative paths
-    if os.path.isabs(filename) and os.path.exists(filename):
-         return FileResponse(filename)
-
-    raise HTTPException(status_code=404, detail="Image not found")
+            final_path = p
+            break
+            
+    if not final_path:
+        raise HTTPException(status_code=404, detail="Image not found")
+        
+    return FileResponse(final_path)
 
 # --- Social Auth Routes ---
 
@@ -655,7 +735,7 @@ async def start_workflow(req: WorkflowStartRequest, current_user: User = Depends
         "linkedin_competitors": req.linkedin_competitors,
         "target_audience_persona": req.target_audience_persona,
         "auto_generate_images": req.auto_generate_images,
-        "social_tokens": social_tokens # Inject tokens
+        # "social_tokens": social_tokens # REMOVED
     }
     
     # --- LangGraph SDK Integration ---
@@ -834,15 +914,72 @@ async def resume_workflow(req: WorkflowResumeRequest, current_user: User = Depen
             command={"resume": resume_input}
         )
         
+        # Wait for run to complete (for P0-1 synchronous publish)
+        # In a real SaaS, this should be a background worker or callback.
+        # But for now, we poll for a few seconds since n11 is fast.
+        for _ in range(10): # Max 10 seconds wait
+            await asyncio.sleep(1)
+            run_status = await lg_client.runs.get(thread_id=req.thread_id, run_id=run['run_id'])
+            if run_status['status'] in ['success', 'error', 'cancelled']:
+                run = run_status
+                break
+        
         db_thread.status = "running"
         db_thread.run_id = run.get("run_id") or run.get("id")
         db_thread.run_status = run.get("status")
         db_thread.last_state_updated_at = datetime.utcnow()
+        
+        # P0-1: Check for publish request and execute
+        if run.get("status") == "success":
+             state = await lg_client.threads.get_state(req.thread_id)
+             values = state.get("values", {})
+             publish_info = values.get("publish_info")
+             if publish_info and publish_info.get("action") == "publish":
+                 await _execute_publish(db, current_user, publish_info)
+                 
         db.commit()
-        return {"status": "resumed"}
+        return {"status": "resumed", "run_status": run.get("status")}
     except Exception as e:
         print(f"Error resuming workflow: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to resume workflow: {str(e)}")
+
+async def _execute_publish(db: Session, user: User, publish_info: dict):
+    platforms = publish_info.get("platforms", [])
+    content = publish_info.get("content", {})
+    text_content = content.get("text", "")
+    image_path = content.get("image_path")
+    title = content.get("title", "")
+    
+    # Fetch tokens securely from DB
+    connections = db.query(SocialConnection).filter(SocialConnection.user_id == user.id).all()
+    tokens = {c.platform: c for c in connections}
+    
+    for platform in platforms:
+        try:
+            if platform == "linkedin" and "linkedin" in tokens:
+                await publish_to_linkedin(
+                    access_token=tokens["linkedin"].access_token,
+                    text=text_content[:3000],
+                    image_path=image_path
+                )
+            elif platform == "instagram" and "instagram" in tokens:
+                if image_path and image_path.startswith("http"):
+                    await publish_to_instagram(
+                        access_token=tokens["instagram"].access_token,
+                        text=text_content[:2200],
+                        image_url=image_path
+                    )
+            elif platform == "notion" and "notion" in tokens:
+                conn = tokens["notion"]
+                await publish_to_notion(
+                    access_token=conn.access_token,
+                    parent_id=conn.account_id, # Stored in account_id for notion
+                    title=title,
+                    content=text_content,
+                    image_path=image_path
+                )
+        except Exception as e:
+            print(f"Publish failed for {platform}: {e}")
 
 @app.post("/workflow/stop")
 async def stop_workflow(req: WorkflowStopRequest, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):

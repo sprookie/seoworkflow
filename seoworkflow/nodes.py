@@ -624,78 +624,39 @@ async def n10_human_edit_and_confirm(state: BlogState) -> BlogState:
 
 
 async def n11_publish_and_archive(state: BlogState, runtime) -> BlogState:
-    from seoworkflow.utils.social_publisher import publish_to_linkedin, publish_to_instagram, publish_to_notion
-    import os
+    # REFACTORED (P0-1): No longer executes real API calls.
+    # Instead, generates a "publish_request" for the backend to execute.
     
-    # 1. Get Social Connection info from state (passed from backend or need to fetch?)
-    # LangGraph state usually doesn't have DB access directly.
-    # However, we can access the "user_id" if we put it in state at the beginning,
-    # OR we rely on the backend to inject tokens into the state?
-    # BETTER APPROACH:
-    # The `backend_server.py` invokes the graph. It knows the user.
-    # It should inject the `social_tokens` into the input state or config.
-    
-    social_tokens = state.get("social_tokens", {})
     final_article = state.get("final_article", "")
     images = state.get("generated_images", [])
     product_name = state.get("product_name", "Untitled")
     main_keyword = state.get("main_keyword", "")
+    app_type = state.get("app_type", "seo_blog") 
     
-    # Simple logic: extract first image if available
     first_image = images[0] if images else None
     
     logs = ["n11_发布归档"]
+    publish_info = {
+        "action": "publish",
+        "app_type": app_type,
+        "platforms": [],
+        "content": {
+            "title": f"{product_name} - {main_keyword}",
+            "text": final_article,
+            "image_path": first_image
+        }
+    }
     
-    # LinkedIn
-    if "linkedin" in social_tokens:
-        logs.append("正在发布到 LinkedIn...")
-        success = await publish_to_linkedin(
-            access_token=social_tokens["linkedin"],
-            text=final_article[:3000], # Limit length
-            image_path=first_image
-        )
-        logs.append(f"LinkedIn 发布{'成功' if success else '失败'}")
+    # Logic to determine platforms
+    if app_type == "linkedin":
+        publish_info["platforms"].append("linkedin")
+        # Optional: Check if user *wants* instagram? 
+        # For now, we assume if it's linkedin type, we try both if available (Backend decides)
+        publish_info["platforms"].append("instagram")
+        logs.append("生成发布请求: LinkedIn / Instagram")
 
-    # Instagram
-    if "instagram" in social_tokens and first_image:
-        # IG requires Public URL. If we are local, we can't really do it without ngrok or uploading to S3.
-        # For now, we simulate or skip if local path.
-        if first_image.startswith("http"):
-            logs.append("正在发布到 Instagram...")
-            success = await publish_to_instagram(
-                access_token=social_tokens["instagram"],
-                text=final_article[:2200],
-                image_url=first_image
-            )
-            logs.append(f"Instagram 发布{'成功' if success else '失败'}")
-        else:
-             logs.append("Instagram 发布跳过 (需公网图片URL)")
-    
-    # Notion
-    if "notion" in social_tokens:
-        notion_token = social_tokens["notion"]
-        # In backend_server.py, we store the target page_id in 'account_id' field of connection
-        # But here in state, social_tokens is just a dict of tokens.
-        # We need to pass the page_id as well.
-        # FIX: social_tokens should be a dict of dicts or we pass a separate config?
-        # Let's assume social_tokens["notion"] = "token:page_id" convention for simplicity in this MVP
-        # OR better, update backend to pass it separately.
-        # Let's parse it: "token:::page_id"
-        
-        token_parts = notion_token.split(":::")
-        if len(token_parts) == 2:
-            r_token, r_page_id = token_parts
-            logs.append("正在发布到 Notion...")
-            title = f"{product_name} - {main_keyword}"
-            success = await publish_to_notion(
-                access_token=r_token,
-                parent_id=r_page_id,
-                title=title,
-                content=final_article,
-                image_path=first_image
-            )
-            logs.append(f"Notion 发布{'成功' if success else '失败'}")
-        else:
-            logs.append("Notion 配置格式错误 (跳过)")
+    elif app_type == "seo_blog":
+        publish_info["platforms"].append("notion")
+        logs.append("生成发布请求: Notion")
 
-    return {"logs": logs}
+    return {"publish_info": publish_info, "logs": logs}
