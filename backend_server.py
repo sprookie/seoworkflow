@@ -20,6 +20,7 @@ from jose import JWTError, jwt
 import httpx
 from seoworkflow.utils.image_gen import generate_image
 from seoworkflow.utils.social_publisher import publish_to_notion, publish_to_linkedin, publish_to_instagram
+from seoworkflow.utils.crypto import encrypt_token, decrypt_token
 # from seoworkflow.graph import workflow  # Removed: Direct graph usage
 # from langgraph.checkpoint.memory import MemorySaver # Removed: Memory checkpointer
 # from langgraph.types import Command
@@ -31,12 +32,21 @@ from urllib.parse import urlencode
 # Load environment variables
 load_dotenv()
 API_KEY = os.getenv("GOOGLE_API_KEY")
-SECRET_KEY = os.getenv("SECRET_KEY", "your-secret-key-should-be-in-env") # Use env var
+SECRET_KEY = os.getenv("SECRET_KEY")
+if not SECRET_KEY:
+    # Security Hardening: Fail fast if no secret key
+    print("FATAL: SECRET_KEY not set in .env") 
+    # For dev convenience we might warn, but for SaaS we must fail or generate one.
+    # To keep 'start_app.bat' working for user without forcing them to edit .env immediately:
+    print("WARNING: Using temporary random SECRET_KEY. Sessions will be invalidated on restart.")
+    SECRET_KEY = os.urandom(32).hex()
+
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 30  # Short-lived access token
 REFRESH_TOKEN_EXPIRE_DAYS = 7     # Long-lived refresh token
 LANGGRAPH_URL = os.getenv("LANGGRAPH_URL", "http://localhost:8123") # Default to local dev server
 LANGGRAPH_API_KEY = os.getenv("LANGGRAPH_API_KEY") # P0-2: Service Token
+CORS_ORIGINS = os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",")
 
 # --- LangGraph Client Setup ---
 # We no longer compile the graph locally. We connect to the deployed LangGraph server.
@@ -46,13 +56,40 @@ else:
     lg_client = get_langgraph_client(url=LANGGRAPH_URL)
 
 
-# --- Database Setup ---
-SQLALCHEMY_DATABASE_URL = "sqlite:///./seoworkflow.db"
-engine = create_engine(SQLALCHEMY_DATABASE_URL, connect_args={"check_same_thread": False})
+# Database setup
+# Prioritize environment variable for database URL (e.g. from Docker/SaaS deployment)
+SQLALCHEMY_DATABASE_URL = os.getenv("POSTGRES_URI") or os.getenv("DATABASE_URL") or "sqlite:///./seoworkflow.db"
+
+connect_args = {}
+if "sqlite" in SQLALCHEMY_DATABASE_URL:
+    connect_args = {"check_same_thread": False}
+
+engine = create_engine(SQLALCHEMY_DATABASE_URL, connect_args=connect_args)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 
 # Models
+class Organization(Base):
+    __tablename__ = "organizations"
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String, index=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    
+    members = relationship("OrganizationMember", back_populates="organization")
+    threads = relationship("Thread", back_populates="organization")
+    images = relationship("Image", back_populates="organization")
+
+class OrganizationMember(Base):
+    __tablename__ = "organization_members"
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"))
+    organization_id = Column(Integer, ForeignKey("organizations.id"))
+    role = Column(String, default="member") # owner, admin, member
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    user = relationship("User", back_populates="memberships")
+    organization = relationship("Organization", back_populates="members")
+
 class User(Base):
     __tablename__ = "users"
     id = Column(Integer, primary_key=True, index=True)
@@ -62,12 +99,14 @@ class User(Base):
     threads = relationship("Thread", back_populates="user")
     images = relationship("Image", back_populates="user")
     social_connections = relationship("SocialConnection", back_populates="user")
+    memberships = relationship("OrganizationMember", back_populates="user")
 
 class Thread(Base):
     __tablename__ = "threads"
     id = Column(Integer, primary_key=True, index=True)
     thread_id = Column(String, unique=True, index=True) # LangGraph Thread ID
     user_id = Column(Integer, ForeignKey("users.id"))
+    organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=True) # SaaS: Org Isolation
     product_name = Column(String)
     app_type = Column(String, default="seo_blog") # "seo_blog" or "linkedin"
     model_provider = Column(String, default="deepseek") # "deepseek", "google", "openai"
@@ -81,6 +120,7 @@ class Thread(Base):
     last_state_updated_at = Column(DateTime, nullable=True)
     
     user = relationship("User", back_populates="threads")
+    organization = relationship("Organization", back_populates="threads")
 
 class Image(Base):
     __tablename__ = "images"
@@ -88,9 +128,11 @@ class Image(Base):
     filepath = Column(String)
     prompt = Column(String)
     user_id = Column(Integer, ForeignKey("users.id"))
+    organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=True) # SaaS: Org Isolation
     created_at = Column(DateTime, default=datetime.utcnow)
     
     user = relationship("User", back_populates="images")
+    organization = relationship("Organization", back_populates="images")
 
 class SocialConnection(Base):
     __tablename__ = "social_connections"
@@ -106,6 +148,32 @@ class SocialConnection(Base):
     user = relationship("User", back_populates="social_connections")
 
 Base.metadata.create_all(bind=engine)
+
+def _ensure_saas_schema():
+    """Ensure SaaS tables and columns exist (Migration Helper)"""
+    try:
+        with engine.begin() as conn:
+            # 1. Check & Create new tables (SQLAlchemy create_all might skip if DB exists)
+            # We use raw SQL to be safe or rely on create_all above. 
+            # create_all only creates tables that don't exist.
+            
+            # 2. Add columns to existing tables if missing
+            # Thread.organization_id
+            rows = conn.execute(text("PRAGMA table_info(threads)")).fetchall()
+            cols = {r[1] for r in rows}
+            if "organization_id" not in cols:
+                print("Migrating: Adding organization_id to threads")
+                conn.execute(text("ALTER TABLE threads ADD COLUMN organization_id INTEGER REFERENCES organizations(id)"))
+
+            # Image.organization_id
+            rows = conn.execute(text("PRAGMA table_info(images)")).fetchall()
+            cols = {r[1] for r in rows}
+            if "organization_id" not in cols:
+                print("Migrating: Adding organization_id to images")
+                conn.execute(text("ALTER TABLE images ADD COLUMN organization_id INTEGER REFERENCES organizations(id)"))
+                
+    except Exception as e:
+        print(f"Warning: SaaS schema migration failed: {e}")
 
 def _ensure_thread_columns():
     required = {
@@ -126,6 +194,7 @@ def _ensure_thread_columns():
     except Exception as e:
         print(f"Warning: failed to ensure thread columns: {e}")
 
+_ensure_saas_schema()
 _ensure_thread_columns()
 
 def _get_redirect_uri(platform: str) -> str:
@@ -164,6 +233,7 @@ def create_refresh_token(data: dict):
     encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
     return encoded_jwt
 
+# --- Dependencies ---
 def get_db():
     db = SessionLocal()
     try:
@@ -188,6 +258,31 @@ async def get_current_user(token: str = Depends(oauth2_scheme), db: Session = De
     if user is None:
         raise credentials_exception
     return user
+
+async def get_current_org(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> Organization:
+    """
+    SaaS: Get the current organization context.
+    For V1, we simply return the first organization the user is a member of (Default Org).
+    In V2, this could come from a header like X-Org-ID or query param.
+    """
+    membership = db.query(OrganizationMember).filter(OrganizationMember.user_id == current_user.id).first()
+    if not membership:
+        # Fallback: If user has no org (legacy user), create one on the fly
+        try:
+            org = Organization(name=f"{current_user.username}'s Workspace")
+            db.add(org)
+            db.commit()
+            db.refresh(org)
+            
+            mem = OrganizationMember(user_id=current_user.id, organization_id=org.id, role="owner")
+            db.add(mem)
+            db.commit()
+            return org
+        except Exception as e:
+            print(f"Failed to create default org: {e}")
+            raise HTTPException(status_code=500, detail="Organization context missing")
+            
+    return membership.organization
 
 async def get_current_user_from_query_or_header(
     token: Optional[str] = None, 
@@ -269,12 +364,26 @@ def register(user: UserCreate, db: Session = Depends(get_db)):
     db_user = db.query(User).filter(User.username == user.username).first()
     if db_user:
         raise HTTPException(status_code=400, detail="Username already registered")
+    
+    # 1. Create User
     hashed_password = get_password_hash(user.password)
     db_user = User(username=user.username, hashed_password=hashed_password)
     db.add(db_user)
     db.commit()
     db.refresh(db_user)
-    return {"username": db_user.username}
+    
+    # 2. SaaS: Create Default Organization
+    org = Organization(name=f"{user.username}'s Workspace")
+    db.add(org)
+    db.commit()
+    db.refresh(org)
+    
+    # 3. SaaS: Create Membership
+    membership = OrganizationMember(user_id=db_user.id, organization_id=org.id, role="owner")
+    db.add(membership)
+    db.commit()
+    
+    return {"username": db_user.username, "org_id": org.id}
 
 @app.post("/token", response_model=Token)
 async def login_for_access_token(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
@@ -321,19 +430,43 @@ async def read_users_me(current_user: User = Depends(get_current_user)):
 
 # --- Thread Management ---
 @app.get("/api/threads", response_model=List[ThreadResponse])
-def get_user_threads(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    return db.query(Thread).filter(Thread.user_id == current_user.id).order_by(Thread.created_at.desc()).all()
+def get_user_threads(
+    current_user: User = Depends(get_current_user), 
+    current_org: Organization = Depends(get_current_org),
+    db: Session = Depends(get_db)
+):
+    # SaaS: Filter by Organization OR User (for legacy)
+    # Ideally, we should migrate all old threads to the default org.
+    # Here we check both for compatibility.
+    return db.query(Thread).filter(
+        (Thread.organization_id == current_org.id) | 
+        ((Thread.organization_id == None) & (Thread.user_id == current_user.id))
+    ).order_by(Thread.created_at.desc()).all()
 
 @app.post("/api/threads")
-def create_user_thread(thread_in: ThreadCreate, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    # Check limit
-    active_count = db.query(Thread).filter(Thread.user_id == current_user.id, Thread.status == "active").count()
-    if active_count >= 3:
-         raise HTTPException(status_code=400, detail="Maximum 3 active threads allowed")
+def create_user_thread(
+    thread_in: ThreadCreate, 
+    current_user: User = Depends(get_current_user), 
+    current_org: Organization = Depends(get_current_org),
+    db: Session = Depends(get_db)
+):
+    # Check limit (Per Org Limit in SaaS)
+    active_count = db.query(Thread).filter(
+        Thread.organization_id == current_org.id, 
+        Thread.status == "active"
+    ).count()
+    
+    # Also check legacy user limit if no org threads found (just in case)
+    if active_count == 0:
+         active_count = db.query(Thread).filter(Thread.user_id == current_user.id, Thread.status == "active").count()
+
+    if active_count >= 5: # Bumped limit for SaaS
+         raise HTTPException(status_code=400, detail="Maximum 5 active threads allowed per workspace")
     
     db_thread = Thread(
         thread_id=thread_in.thread_id,
         user_id=current_user.id,
+        organization_id=current_org.id, # SaaS: Bind to Org
         product_name=thread_in.product_name,
         app_type=thread_in.app_type,
         model_provider=thread_in.model_provider,
@@ -345,10 +478,27 @@ def create_user_thread(thread_in: ThreadCreate, current_user: User = Depends(get
     return db_thread
 
 @app.delete("/api/threads/{thread_id}")
-def delete_thread(thread_id: str, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    db_thread = db.query(Thread).filter(Thread.thread_id == thread_id, Thread.user_id == current_user.id).first()
+def delete_thread(
+    thread_id: str, 
+    current_user: User = Depends(get_current_user), 
+    current_org: Organization = Depends(get_current_org),
+    db: Session = Depends(get_db)
+):
+    # SaaS: Check ownership via Org
+    db_thread = db.query(Thread).filter(Thread.thread_id == thread_id).first()
+    
     if not db_thread:
         raise HTTPException(status_code=404, detail="Thread not found")
+        
+    # Permission Check
+    is_owner = False
+    if db_thread.organization_id == current_org.id:
+        is_owner = True
+    elif db_thread.organization_id is None and db_thread.user_id == current_user.id:
+        is_owner = True # Legacy
+        
+    if not is_owner:
+         raise HTTPException(status_code=403, detail="Not authorized to delete this thread")
     
     db.delete(db_thread)
     db.commit()
@@ -356,14 +506,19 @@ def delete_thread(thread_id: str, current_user: User = Depends(get_current_user)
 
 # --- Image Studio ---
 @app.post("/upload")
-async def upload_image(file: UploadFile = File(...), current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+async def upload_image(
+    file: UploadFile = File(...), 
+    current_user: User = Depends(get_current_user), 
+    current_org: Organization = Depends(get_current_org),
+    db: Session = Depends(get_db)
+):
     try:
         # Generate safe filename with UUID to prevent collision and guessing
         ext = os.path.splitext(file.filename)[1]
         if not ext:
             ext = ".jpg" # Default
         
-        safe_filename = f"user_{current_user.id}_{uuid.uuid4().hex}{ext}"
+        safe_filename = f"org_{current_org.id}_{uuid.uuid4().hex}{ext}" # SaaS: Prefix with Org ID
         file_path = os.path.join(UPLOAD_DIR, safe_filename)
         
         with open(file_path, "wb") as buffer:
@@ -375,7 +530,8 @@ async def upload_image(file: UploadFile = File(...), current_user: User = Depend
         db_img = Image(
             filepath=abs_path, 
             prompt="User Upload", 
-            user_id=current_user.id
+            user_id=current_user.id,
+            organization_id=current_org.id # SaaS
         )
         db.add(db_img)
         db.commit()
@@ -386,7 +542,12 @@ async def upload_image(file: UploadFile = File(...), current_user: User = Depend
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/generate")
-async def generate(request: GenerateRequest, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+async def generate(
+    request: GenerateRequest, 
+    current_user: User = Depends(get_current_user), 
+    current_org: Organization = Depends(get_current_org),
+    db: Session = Depends(get_db)
+):
     if not API_KEY:
         raise HTTPException(status_code=500, detail="API Key not configured on server")
 
@@ -400,7 +561,7 @@ async def generate(request: GenerateRequest, current_user: User = Depends(get_cu
             api_key=API_KEY,
             image_paths=valid_images,
             model_name=request.model_name,
-            output_prefix=os.path.join(GENERATED_DIR, f"u{current_user.id}_gen")
+            output_prefix=os.path.join(GENERATED_DIR, f"org{current_org.id}_gen") # SaaS: Org Prefix
         )
         
         if not generated_files:
@@ -411,7 +572,12 @@ async def generate(request: GenerateRequest, current_user: User = Depends(get_cu
         for p in generated_files:
             abs_path = os.path.abspath(p)
             paths.append(abs_path)
-            db_img = Image(filepath=abs_path, prompt=request.prompt, user_id=current_user.id)
+            db_img = Image(
+                filepath=abs_path, 
+                prompt=request.prompt, 
+                user_id=current_user.id,
+                organization_id=current_org.id # SaaS
+            )
             db.add(db_img)
         db.commit()
 
@@ -421,8 +587,16 @@ async def generate(request: GenerateRequest, current_user: User = Depends(get_cu
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.get("/api/gallery")
-def get_user_gallery(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    images = db.query(Image).filter(Image.user_id == current_user.id).order_by(Image.created_at.desc()).all()
+def get_user_gallery(
+    current_user: User = Depends(get_current_user), 
+    current_org: Organization = Depends(get_current_org),
+    db: Session = Depends(get_db)
+):
+    # SaaS: Filter by Org
+    images = db.query(Image).filter(
+        (Image.organization_id == current_org.id) | 
+        ((Image.organization_id == None) & (Image.user_id == current_user.id))
+    ).order_by(Image.created_at.desc()).all()
     return [img.filepath for img in images]
 
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Depends, status, Header
@@ -561,7 +735,7 @@ async def linkedin_callback(code: str = Form(...), current_user: User = Depends(
         conn = SocialConnection(user_id=current_user.id, platform="linkedin")
         db.add(conn)
     
-    conn.access_token = access_token
+    conn.access_token = encrypt_token(access_token)
     conn.expires_at = expires_at
     conn.account_name = account_name
     db.commit()
@@ -643,10 +817,10 @@ async def save_notion_key(api_key: str = Form(...), page_id: str = Form(...), cu
         conn = SocialConnection(user_id=current_user.id, platform="notion")
         db.add(conn)
     
-    conn.access_token = api_key
+    conn.access_token = encrypt_token(api_key)
     conn.account_id = page_id # Using account_id to store the target page/database ID
     conn.account_name = bot_name
-    conn.connected = True
+    # conn.connected = True # Removed, not in model
     db.commit()
     
     return {"status": "connected", "account_name": bot_name}
@@ -704,12 +878,25 @@ async def get_assistant_id_by_graph(graph_id: str) -> str:
     return graph_id # Fallback to the ID itself
 
 @app.post("/workflow/start")
-async def start_workflow(req: WorkflowStartRequest, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    # Verify thread exists and belongs to user
+async def start_workflow(
+    req: WorkflowStartRequest, 
+    current_user: User = Depends(get_current_user), 
+    current_org: Organization = Depends(get_current_org),
+    db: Session = Depends(get_db)
+):
+    # Verify thread exists and belongs to user OR org
     db_thread = db.query(Thread).filter(Thread.thread_id == req.thread_id).first()
     if not db_thread:
         raise HTTPException(status_code=404, detail="Thread not found")
-    if db_thread.user_id != current_user.id:
+        
+    # Permission Check
+    is_owner = False
+    if db_thread.organization_id == current_org.id:
+        is_owner = True
+    elif db_thread.organization_id is None and db_thread.user_id == current_user.id:
+        is_owner = True
+        
+    if not is_owner:
         raise HTTPException(status_code=403, detail="Not authorized")
     
     # Update status
@@ -896,13 +1083,29 @@ async def get_workflow_state(thread_id: str, current_user: User = Depends(get_cu
              
         return {"values": {}, "next": [], "interrupt": None, "error": error_msg}
 
+from fastapi import BackgroundTasks
+
 @app.post("/workflow/resume")
-async def resume_workflow(req: WorkflowResumeRequest, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+async def resume_workflow(
+    req: WorkflowResumeRequest, 
+    background_tasks: BackgroundTasks,
+    current_user: User = Depends(get_current_user), 
+    current_org: Organization = Depends(get_current_org),
+    db: Session = Depends(get_db)
+):
     # Verify thread belongs to user
     db_thread = db.query(Thread).filter(Thread.thread_id == req.thread_id).first()
     if not db_thread:
         raise HTTPException(status_code=404, detail="Thread not found")
-    if db_thread.user_id != current_user.id:
+        
+    # Permission Check
+    is_owner = False
+    if db_thread.organization_id == current_org.id:
+        is_owner = True
+    elif db_thread.organization_id is None and db_thread.user_id == current_user.id:
+        is_owner = True
+        
+    if not is_owner:
         raise HTTPException(status_code=403, detail="Not authorized")
 
     # Dynamic assistant_id
@@ -939,13 +1142,26 @@ async def resume_workflow(req: WorkflowResumeRequest, current_user: User = Depen
              values = state.get("values", {})
              publish_info = values.get("publish_info")
              if publish_info and publish_info.get("action") == "publish":
-                 await _execute_publish(db, current_user, publish_info)
+                 # Async: Use BackgroundTasks and create a new DB session inside
+                 background_tasks.add_task(_execute_publish_async, current_user.id, publish_info)
                  
         db.commit()
         return {"status": "resumed", "run_status": run.get("status")}
     except Exception as e:
         print(f"Error resuming workflow: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to resume workflow: {str(e)}")
+
+async def _execute_publish_async(user_id: int, publish_info: dict):
+    """Async wrapper for publishing to ensure independent DB session"""
+    db = SessionLocal()
+    try:
+        user = db.query(User).filter(User.id == user_id).first()
+        if user:
+            await _execute_publish(db, user, publish_info)
+    except Exception as e:
+        print(f"Background publish failed: {e}")
+    finally:
+        db.close()
 
 async def _execute_publish(db: Session, user: User, publish_info: dict):
     platforms = publish_info.get("platforms", [])
@@ -986,12 +1202,25 @@ async def _execute_publish(db: Session, user: User, publish_info: dict):
             print(f"Publish failed for {platform}: {e}")
 
 @app.post("/workflow/stop")
-async def stop_workflow(req: WorkflowStopRequest, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+async def stop_workflow(
+    req: WorkflowStopRequest, 
+    current_user: User = Depends(get_current_user), 
+    current_org: Organization = Depends(get_current_org),
+    db: Session = Depends(get_db)
+):
     # Verify thread exists and belongs to user
     db_thread = db.query(Thread).filter(Thread.thread_id == req.thread_id).first()
     if not db_thread:
         raise HTTPException(status_code=404, detail="Thread not found")
-    if db_thread.user_id != current_user.id:
+        
+    # Permission Check
+    is_owner = False
+    if db_thread.organization_id == current_org.id:
+        is_owner = True
+    elif db_thread.organization_id is None and db_thread.user_id == current_user.id:
+        is_owner = True
+        
+    if not is_owner:
         raise HTTPException(status_code=403, detail="Not authorized")
     
     try:

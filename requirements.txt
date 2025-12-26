@@ -20,6 +20,7 @@ charset-normalizer==3.4.4
 click==8.3.1
 colorama==0.4.6
 comm==0.2.3
+cryptography
 debugpy==1.8.17
 decorator==5.2.1
 defusedxml==0.7.1
