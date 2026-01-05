@@ -94,7 +94,7 @@ The system consists of three main components:
     *   Proxies API requests to backends.
 
 2.  **Unified Backend** (`backend_server.py`):
-    *   Runs on port `8000`.
+    *   Runs on port `8001`.
     *   FastAPI service.
     *   **Modules**:
         *   `Auth`: JWT Login/Register.

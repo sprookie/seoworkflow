@@ -62,10 +62,11 @@ langchain==1.0.3
 langchain-core==1.0.3
 langchain-deepseek==1.0.0
 langchain-openai==1.0.2
-langgraph==1.0.2
-langgraph-checkpoint==3.0.1
-langgraph-prebuilt==1.0.2
-langgraph-sdk==0.2.9
+langgraph
+langgraph-cli[inmem]==0.4.11
+langgraph-checkpoint
+langgraph-prebuilt
+langgraph-sdk
 langgraph-checkpoint-postgres
 psycopg[binary]
 langsmith==0.4.41
@@ -108,7 +109,6 @@ python-jose==3.5.0
 python-json-logger==4.0.0
 python-multipart==0.0.20
 pytz==2025.2
-pywinpty==3.0.2
 PyYAML==6.0.3
 pyzmq==27.1.0
 referencing==0.37.0

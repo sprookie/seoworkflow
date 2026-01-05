@@ -55,7 +55,7 @@ echo.
 echo ===================================================
 echo   All services starting!
 echo   Frontend: http://localhost:5173
-echo   Image Backend: http://localhost:8000
+echo   Image Backend: http://localhost:8001
 echo   LangGraph API: http://localhost:8123
 echo ===================================================
 pause

@@ -6,12 +6,12 @@ services:
       context: .
       dockerfile: Dockerfile.backend
     ports:
-      - "8000:8000"
+      - "8001:8001"
       # - "8123:8123" # P0-2: Disable public access to LangGraph API for security
     env_file:
       - .env
     environment:
-      - POSTGRES_URI=postgresql://postgres:postgres@postgres:5432/seoworkflow
+      - POSTGRES_URI=postgresql+psycopg://postgres:postgres@postgres:5432/seoworkflow
     volumes:
       - .:/app
       - /app/.venv
@@ -28,7 +28,9 @@ services:
       - ./frontend:/app
       - /app/node_modules
     environment:
-      - VITE_API_URL=http://backend:8000
+      - VITE_API_URL=http://backend:8001
+      - VITE_PROXY_TARGET=http://backend:8001
+      - VITE_LANGGRAPH_TARGET=http://backend:8123
     depends_on:
       - backend
     restart: unless-stopped

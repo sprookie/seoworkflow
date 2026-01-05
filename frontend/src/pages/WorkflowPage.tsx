@@ -307,8 +307,14 @@ const WorkflowPage: React.FC = () => {
     
     setLoading(true);
     try {
-      // Generate ID (Must be UUID for LangGraph)
-      const threadId = crypto.randomUUID();
+      const fallbackUuidV4 = () =>
+        'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+          const r = Math.floor(Math.random() * 16);
+          const v = c === 'x' ? r : (r & 0x3) | 0x8;
+          return v.toString(16);
+        });
+
+      const threadId = globalThis.crypto?.randomUUID?.() ?? fallbackUuidV4();
 
       // 1. Create Thread in DB (User's preferred method)
       await axios.post('/api/images/api/threads', {
@@ -342,7 +348,7 @@ const WorkflowPage: React.FC = () => {
       
     } catch (err: any) {
       console.error(err);
-      alert(err.response?.data?.detail || "Failed to create task");
+      alert(err.response?.data?.detail || err.message || "Failed to create task");
     } finally {
       setLoading(false);
     }

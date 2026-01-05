@@ -1246,5 +1246,5 @@ async def stop_workflow(
 if __name__ == "__main__":
     import uvicorn
     # Use 127.0.0.1 for better Windows compatibility in browsers
-    print("Server starting... Open http://localhost:8000 in your browser to verify.")
-    uvicorn.run(app, host="127.0.0.1", port=8000)
+    print("Server starting... Open http://localhost:8001 in your browser to verify.")
+    uvicorn.run(app, host="127.0.0.1", port=8001)
