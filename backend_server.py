@@ -3,25 +3,27 @@ import os
 import shutil
 import uuid
 import base64
+import hashlib
+import uuid
 import requests
 import json
 from typing import List, Optional
 from datetime import datetime, timedelta
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Depends, status
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Depends, status, Header
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from pydantic import BaseModel
 from dotenv import load_dotenv
-from sqlalchemy import create_engine, Column, Integer, String, DateTime, ForeignKey, Text, text
+from sqlalchemy import create_engine, Column, Integer, String, DateTime, ForeignKey, Text, text, inspect
 from sqlalchemy.orm import sessionmaker, declarative_base, Session, relationship
 from passlib.context import CryptContext
 from jose import JWTError, jwt
+from cryptography.fernet import Fernet, InvalidToken
 
 import httpx
 from seoworkflow.utils.image_gen import generate_image
 from seoworkflow.utils.social_publisher import publish_to_notion, publish_to_linkedin, publish_to_instagram
-from seoworkflow.utils.crypto import encrypt_token, decrypt_token
 # from seoworkflow.graph import workflow  # Removed: Direct graph usage
 # from langgraph.checkpoint.memory import MemorySaver # Removed: Memory checkpointer
 # from langgraph.types import Command
@@ -35,19 +37,20 @@ load_dotenv()
 API_KEY = os.getenv("GOOGLE_API_KEY")
 SECRET_KEY = os.getenv("SECRET_KEY")
 if not SECRET_KEY:
-    # Security Hardening: Fail fast if no secret key
-    print("FATAL: SECRET_KEY not set in .env") 
-    # For dev convenience we might warn, but for SaaS we must fail or generate one.
-    # To keep 'start_app.bat' working for user without forcing them to edit .env immediately:
-    print("WARNING: Using temporary random SECRET_KEY. Sessions will be invalidated on restart.")
-    SECRET_KEY = os.urandom(32).hex()
+    allow_insecure_dev_secret = os.getenv("ALLOW_INSECURE_DEV_SECRET", "").lower() in {"1", "true", "yes"}
+    if allow_insecure_dev_secret:
+        print("WARNING: SECRET_KEY not set; using temporary random SECRET_KEY.")
+        SECRET_KEY = os.urandom(32).hex()
+    else:
+        raise RuntimeError("SECRET_KEY not set in .env")
 
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 30  # Short-lived access token
 REFRESH_TOKEN_EXPIRE_DAYS = 7     # Long-lived refresh token
 LANGGRAPH_URL = os.getenv("LANGGRAPH_URL", "http://localhost:8123") # Default to local dev server
 LANGGRAPH_API_KEY = os.getenv("LANGGRAPH_API_KEY") # P0-2: Service Token
-CORS_ORIGINS = os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",")
+_raw_cors_origins = os.getenv("CORS_ORIGINS", "http://localhost:5173")
+CORS_ORIGINS = [o.strip() for o in _raw_cors_origins.split(",") if o.strip()]
 
 # --- LangGraph Client Setup ---
 # We no longer compile the graph locally. We connect to the deployed LangGraph server.
@@ -57,15 +60,18 @@ else:
     lg_client = get_langgraph_client(url=LANGGRAPH_URL)
 
 
-# Database setup
-# Prioritize environment variable for database URL (e.g. from Docker/SaaS deployment)
-SQLALCHEMY_DATABASE_URL = os.getenv("POSTGRES_URI") or os.getenv("DATABASE_URL") or "sqlite:///./seoworkflow.db"
+# --- Database Setup ---
+SQLALCHEMY_DATABASE_URL = (
+    os.getenv("POSTGRES_URI")
+    or os.getenv("DATABASE_URL")
+    or "sqlite:///./seoworkflow.db"
+)
 
-connect_args = {}
-if "sqlite" in SQLALCHEMY_DATABASE_URL:
-    connect_args = {"check_same_thread": False}
+engine_kwargs = {}
+if SQLALCHEMY_DATABASE_URL.lower().startswith("sqlite"):
+    engine_kwargs["connect_args"] = {"check_same_thread": False}
 
-engine = create_engine(SQLALCHEMY_DATABASE_URL, connect_args=connect_args)
+engine = create_engine(SQLALCHEMY_DATABASE_URL, **engine_kwargs)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 
@@ -152,51 +158,79 @@ Base.metadata.create_all(bind=engine)
 
 def _ensure_saas_schema():
     """Ensure SaaS tables and columns exist (Migration Helper)"""
+    dialect = engine.dialect.name
     try:
         with engine.begin() as conn:
-            # 1. Check & Create new tables (SQLAlchemy create_all might skip if DB exists)
-            # We use raw SQL to be safe or rely on create_all above. 
-            # create_all only creates tables that don't exist.
-            
-            # 2. Add columns to existing tables if missing
-            # Thread.organization_id
-            rows = conn.execute(text("PRAGMA table_info(threads)")).fetchall()
-            cols = {r[1] for r in rows}
-            if "organization_id" not in cols:
-                print("Migrating: Adding organization_id to threads")
-                conn.execute(text("ALTER TABLE threads ADD COLUMN organization_id INTEGER REFERENCES organizations(id)"))
+            if dialect == "sqlite":
+                rows = conn.execute(text("PRAGMA table_info(threads)")).fetchall()
+                cols = {r[1] for r in rows}
+                if "organization_id" not in cols:
+                    print("Migrating: Adding organization_id to threads")
+                    conn.execute(text("ALTER TABLE threads ADD COLUMN organization_id INTEGER REFERENCES organizations(id)"))
 
-            # Image.organization_id
-            rows = conn.execute(text("PRAGMA table_info(images)")).fetchall()
-            cols = {r[1] for r in rows}
-            if "organization_id" not in cols:
-                print("Migrating: Adding organization_id to images")
-                conn.execute(text("ALTER TABLE images ADD COLUMN organization_id INTEGER REFERENCES organizations(id)"))
+                rows = conn.execute(text("PRAGMA table_info(images)")).fetchall()
+                cols = {r[1] for r in rows}
+                if "organization_id" not in cols:
+                    print("Migrating: Adding organization_id to images")
+                    conn.execute(text("ALTER TABLE images ADD COLUMN organization_id INTEGER REFERENCES organizations(id)"))
+            else:
+                conn.execute(text("ALTER TABLE threads ADD COLUMN IF NOT EXISTS organization_id INTEGER REFERENCES organizations(id)"))
+                conn.execute(text("ALTER TABLE images ADD COLUMN IF NOT EXISTS organization_id INTEGER REFERENCES organizations(id)"))
                 
     except Exception as e:
         print(f"Warning: SaaS schema migration failed: {e}")
 
 def _ensure_thread_columns():
-    required = {
-        "run_id": "TEXT",
-        "run_status": "TEXT",
-        "last_values_json": "TEXT",
-        "last_next_json": "TEXT",
-        "last_interrupt_json": "TEXT",
-        "last_state_updated_at": "DATETIME",
-    }
+    dialect = engine.dialect.name
+    if dialect == "sqlite":
+        required = {
+            "run_id": "TEXT",
+            "run_status": "TEXT",
+            "last_values_json": "TEXT",
+            "last_next_json": "TEXT",
+            "last_interrupt_json": "TEXT",
+            "last_state_updated_at": "DATETIME",
+        }
+    else:
+        required = {
+            "run_id": "TEXT",
+            "run_status": "TEXT",
+            "last_values_json": "TEXT",
+            "last_next_json": "TEXT",
+            "last_interrupt_json": "TEXT",
+            "last_state_updated_at": "TIMESTAMP",
+        }
     try:
         with engine.begin() as conn:
-            rows = conn.execute(text("PRAGMA table_info(threads)")).fetchall()
-            existing = {r[1] for r in rows}
-            for col, col_type in required.items():
-                if col not in existing:
-                    conn.execute(text(f"ALTER TABLE threads ADD COLUMN {col} {col_type}"))
+            if dialect == "sqlite":
+                rows = conn.execute(text("PRAGMA table_info(threads)")).fetchall()
+                existing = {r[1] for r in rows}
+                for col, col_type in required.items():
+                    if col not in existing:
+                        conn.execute(text(f"ALTER TABLE threads ADD COLUMN {col} {col_type}"))
+            else:
+                existing = {c["name"] for c in inspect(conn).get_columns("threads")}
+                for col, col_type in required.items():
+                    if col not in existing:
+                        conn.execute(text(f"ALTER TABLE threads ADD COLUMN IF NOT EXISTS {col} {col_type}"))
     except Exception as e:
         print(f"Warning: failed to ensure thread columns: {e}")
 
+def _ensure_indexes():
+    try:
+        with engine.begin() as conn:
+            conn.execute(text("CREATE INDEX IF NOT EXISTS idx_threads_org_created_at ON threads (organization_id, created_at)"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS idx_threads_user_created_at ON threads (user_id, created_at)"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS idx_threads_org_status ON threads (organization_id, status)"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS idx_images_org_created_at ON images (organization_id, created_at)"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS idx_images_user_created_at ON images (user_id, created_at)"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS idx_social_user_platform ON social_connections (user_id, platform)"))
+    except Exception as e:
+        print(f"Warning: failed to ensure indexes: {e}")
+
 _ensure_saas_schema()
 _ensure_thread_columns()
+_ensure_indexes()
 
 def _get_redirect_uri(platform: str) -> str:
     platform = platform.lower()
@@ -219,6 +253,45 @@ def verify_password(plain_password, hashed_password):
 
 def get_password_hash(password):
     return pwd_context.hash(password)
+
+def _build_fernet():
+    key_bytes = hashlib.sha256(SECRET_KEY.encode("utf-8")).digest()
+    fernet_key = base64.urlsafe_b64encode(key_bytes)
+    return Fernet(fernet_key)
+
+fernet = _build_fernet()
+
+def encrypt_secret(value: Optional[str]) -> Optional[str]:
+    if not value:
+        return value
+    if value.startswith("enc:"):
+        return value
+    token = fernet.encrypt(value.encode("utf-8"))
+    return "enc:" + token.decode("utf-8")
+
+def decrypt_secret(value: Optional[str]) -> Optional[str]:
+    if not value:
+        return value
+    if not value.startswith("enc:"):
+        return value
+    token_str = value[4:]
+    try:
+        decrypted = fernet.decrypt(token_str.encode("utf-8"))
+        return decrypted.decode("utf-8")
+    except InvalidToken:
+        raise RuntimeError("Failed to decrypt secret")
+
+def get_social_token(db: Session, conn: "SocialConnection", field: str) -> Optional[str]:
+    stored = getattr(conn, field, None)
+    if not stored:
+        return stored
+    if stored.startswith("enc:"):
+        return decrypt_secret(stored)
+    encrypted = encrypt_secret(stored)
+    setattr(conn, field, encrypted)
+    db.add(conn)
+    db.commit()
+    return stored
 
 def create_access_token(data: dict):
     to_encode = data.copy()
@@ -260,30 +333,58 @@ async def get_current_user(token: str = Depends(oauth2_scheme), db: Session = De
         raise credentials_exception
     return user
 
-async def get_current_org(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> Organization:
+async def get_current_org(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    x_org_id: Optional[str] = Header(None, alias="X-Org-ID"),
+) -> Organization:
     """
     SaaS: Get the current organization context.
     For V1, we simply return the first organization the user is a member of (Default Org).
     In V2, this could come from a header like X-Org-ID or query param.
     """
-    membership = db.query(OrganizationMember).filter(OrganizationMember.user_id == current_user.id).first()
-    if not membership:
-        # Fallback: If user has no org (legacy user), create one on the fly
+    membership = None
+
+    if x_org_id is not None:
         try:
-            org = Organization(name=f"{current_user.username}'s Workspace")
-            db.add(org)
-            db.commit()
-            db.refresh(org)
-            
-            mem = OrganizationMember(user_id=current_user.id, organization_id=org.id, role="owner")
-            db.add(mem)
-            db.commit()
-            return org
-        except Exception as e:
-            print(f"Failed to create default org: {e}")
-            raise HTTPException(status_code=500, detail="Organization context missing")
-            
-    return membership.organization
+            org_id = int(x_org_id)
+        except Exception:
+            raise HTTPException(status_code=400, detail="Invalid X-Org-ID")
+
+        membership = (
+            db.query(OrganizationMember)
+            .filter(
+                OrganizationMember.user_id == current_user.id,
+                OrganizationMember.organization_id == org_id,
+            )
+            .first()
+        )
+        if not membership:
+            raise HTTPException(status_code=403, detail="Not authorized")
+        return membership.organization
+
+    membership = (
+        db.query(OrganizationMember)
+        .filter(OrganizationMember.user_id == current_user.id)
+        .order_by(OrganizationMember.created_at.asc())
+        .first()
+    )
+    if membership:
+        return membership.organization
+
+    try:
+        org = Organization(name=f"{current_user.username}'s Workspace")
+        db.add(org)
+        db.commit()
+        db.refresh(org)
+
+        mem = OrganizationMember(user_id=current_user.id, organization_id=org.id, role="owner")
+        db.add(mem)
+        db.commit()
+        return org
+    except Exception as e:
+        print(f"Failed to create default org: {e}")
+        raise HTTPException(status_code=500, detail="Organization context missing")
 
 async def get_current_user_from_query_or_header(
     token: Optional[str] = None, 
@@ -313,7 +414,7 @@ app = FastAPI(title="SEO Workflow Backend", version="2.0.0")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -600,8 +701,6 @@ def get_user_gallery(
     ).order_by(Image.created_at.desc()).all()
     return [img.filepath for img in images]
 
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Depends, status, Header
-
 @app.get("/image/{filename}")
 async def get_image(
     filename: str, 
@@ -736,7 +835,7 @@ async def linkedin_callback(code: str = Form(...), current_user: User = Depends(
         conn = SocialConnection(user_id=current_user.id, platform="linkedin")
         db.add(conn)
     
-    conn.access_token = encrypt_token(access_token)
+    conn.access_token = encrypt_secret(access_token)
     conn.expires_at = expires_at
     conn.account_name = account_name
     db.commit()
@@ -792,7 +891,7 @@ async def instagram_callback(code: str = Form(...), current_user: User = Depends
         conn = SocialConnection(user_id=current_user.id, platform="instagram")
         db.add(conn)
     
-    conn.access_token = access_token
+    conn.access_token = encrypt_secret(access_token)
     conn.account_name = "Instagram Account" # Ideally fetch profile
     db.commit()
     
@@ -818,10 +917,9 @@ async def save_notion_key(api_key: str = Form(...), page_id: str = Form(...), cu
         conn = SocialConnection(user_id=current_user.id, platform="notion")
         db.add(conn)
     
-    conn.access_token = encrypt_token(api_key)
+    conn.access_token = encrypt_secret(api_key)
     conn.account_id = page_id # Using account_id to store the target page/database ID
     conn.account_name = bot_name
-    # conn.connected = True # Removed, not in model
     db.commit()
     
     return {"status": "connected", "account_name": bot_name}
@@ -908,11 +1006,12 @@ async def start_workflow(
     social_tokens = {}
     connections = db.query(SocialConnection).filter(SocialConnection.user_id == current_user.id).all()
     for conn in connections:
+        access_token = get_social_token(db, conn, "access_token")
         if conn.platform == "notion":
             # Special handling for Notion: pack token + page_id
-            social_tokens[conn.platform] = f"{conn.access_token}:::{conn.account_id}"
+            social_tokens[conn.platform] = f"{access_token}:::{conn.account_id}"
         else:
-            social_tokens[conn.platform] = conn.access_token
+            social_tokens[conn.platform] = access_token
 
     input_state = {
         "schema_version": 1, # P1-2: Schema Version
@@ -1009,13 +1108,24 @@ def _derive_status(db_status: str, run_status: Optional[str], interrupt_value) -
     return db_status
 
 @app.get("/workflow/state/{thread_id}")
-async def get_workflow_state(thread_id: str, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+async def get_workflow_state(
+    thread_id: str,
+    current_user: User = Depends(get_current_user),
+    current_org: Organization = Depends(get_current_org),
+    db: Session = Depends(get_db),
+):
     try:
         db_thread = db.query(Thread).filter(Thread.thread_id == thread_id).first()
         if not db_thread:
              return {"values": {}, "next": [], "interrupt": None, "status": "not_found"}
         
-        if db_thread.user_id != current_user.id:
+        is_owner = False
+        if db_thread.organization_id == current_org.id:
+            is_owner = True
+        elif db_thread.organization_id is None and db_thread.user_id == current_user.id:
+            is_owner = True
+
+        if not is_owner:
             raise HTTPException(status_code=403, detail="Not authorized")
 
         terminal = db_thread.status in {"completed", "error", "stopped"}
@@ -1084,28 +1194,23 @@ async def get_workflow_state(thread_id: str, current_user: User = Depends(get_cu
              
         return {"values": {}, "next": [], "interrupt": None, "error": error_msg}
 
-from fastapi import BackgroundTasks
-
 @app.post("/workflow/resume")
 async def resume_workflow(
-    req: WorkflowResumeRequest, 
-    background_tasks: BackgroundTasks,
-    current_user: User = Depends(get_current_user), 
+    req: WorkflowResumeRequest,
+    current_user: User = Depends(get_current_user),
     current_org: Organization = Depends(get_current_org),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
-    # Verify thread belongs to user
     db_thread = db.query(Thread).filter(Thread.thread_id == req.thread_id).first()
     if not db_thread:
         raise HTTPException(status_code=404, detail="Thread not found")
-        
-    # Permission Check
+
     is_owner = False
     if db_thread.organization_id == current_org.id:
         is_owner = True
     elif db_thread.organization_id is None and db_thread.user_id == current_user.id:
         is_owner = True
-        
+
     if not is_owner:
         raise HTTPException(status_code=403, detail="Not authorized")
 
@@ -1143,26 +1248,13 @@ async def resume_workflow(
              values = state.get("values", {})
              publish_info = values.get("publish_info")
              if publish_info and publish_info.get("action") == "publish":
-                 # Async: Use BackgroundTasks and create a new DB session inside
-                 background_tasks.add_task(_execute_publish_async, current_user.id, publish_info)
+                 await _execute_publish(db, current_user, publish_info)
                  
         db.commit()
         return {"status": "resumed", "run_status": run.get("status")}
     except Exception as e:
         print(f"Error resuming workflow: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to resume workflow: {str(e)}")
-
-async def _execute_publish_async(user_id: int, publish_info: dict):
-    """Async wrapper for publishing to ensure independent DB session"""
-    db = SessionLocal()
-    try:
-        user = db.query(User).filter(User.id == user_id).first()
-        if user:
-            await _execute_publish(db, user, publish_info)
-    except Exception as e:
-        print(f"Background publish failed: {e}")
-    finally:
-        db.close()
 
 async def _execute_publish(db: Session, user: User, publish_info: dict):
     platforms = publish_info.get("platforms", [])
@@ -1179,21 +1271,21 @@ async def _execute_publish(db: Session, user: User, publish_info: dict):
         try:
             if platform == "linkedin" and "linkedin" in tokens:
                 await publish_to_linkedin(
-                    access_token=tokens["linkedin"].access_token,
+                    access_token=get_social_token(db, tokens["linkedin"], "access_token"),
                     text=text_content[:3000],
                     image_path=image_path
                 )
             elif platform == "instagram" and "instagram" in tokens:
                 if image_path and image_path.startswith("http"):
                     await publish_to_instagram(
-                        access_token=tokens["instagram"].access_token,
+                        access_token=get_social_token(db, tokens["instagram"], "access_token"),
                         text=text_content[:2200],
                         image_url=image_path
                     )
             elif platform == "notion" and "notion" in tokens:
                 conn = tokens["notion"]
                 await publish_to_notion(
-                    access_token=conn.access_token,
+                    access_token=get_social_token(db, conn, "access_token"),
                     parent_id=conn.account_id, # Stored in account_id for notion
                     title=title,
                     content=text_content,
