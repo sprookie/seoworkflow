@@ -1,29 +1,37 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { Upload, Image as ImageIcon, Wand2, Download, X, Loader2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
-const ImageStudioPage: React.FC = () => {
+type ImageStudioPageProps = {
+  isActive: boolean;
+};
+
+const ImageStudioPage: React.FC<ImageStudioPageProps> = ({ isActive }) => {
   const { token } = useAuth();
   const [prompt, setPrompt] = useState('');
   const [selectedImage, setSelectedImage] = useState<string | null>(null);
   const [generatedImages, setGeneratedImages] = useState<string[]>([]);
   const [imageVersions, setImageVersions] = useState<Record<string, number>>({});
-  const [cacheSeed] = useState(() => Date.now());
   const [generating, setGenerating] = useState(false);
   const [uploadedFiles, setUploadedFiles] = useState<string[]>([]);
+  const hasFetchedGalleryRef = useRef(false);
 
-  // Fetch gallery on mount
   useEffect(() => {
+    if (!isActive || hasFetchedGalleryRef.current) return;
+    hasFetchedGalleryRef.current = true;
     fetchGallery();
-  }, []);
+  }, [isActive]);
 
   const getImageUrl = (path: string) => {
     const filename = path.split(/[\\/]/).pop();
-    const v = imageVersions[path] ?? cacheSeed;
-    // Add token for secure access
-    const tokenParam = token ? `&token=${encodeURIComponent(token)}` : '';
-    return `/api/images/image/${filename}?v=${encodeURIComponent(String(v))}${tokenParam}`;
+    if (!filename) return '';
+    const qs = new URLSearchParams();
+    const version = imageVersions[path];
+    if (typeof version === 'number') qs.set('v', String(version));
+    if (token) qs.set('token', token);
+    const query = qs.toString();
+    return `/api/images/image/${filename}${query ? `?${query}` : ''}`;
   };
 
   const fetchGallery = async () => {
@@ -51,13 +59,13 @@ const ImageStudioPage: React.FC = () => {
       formData.append('file', e.target.files[0]);
 
       try {
-        const res = await axios.post('/api/images/upload', formData, {
-          headers: { 'Content-Type': 'multipart/form-data' }
-        });
+        const headers: Record<string, string> = {};
+        if (token) headers.Authorization = `Bearer ${token}`;
+        const res = await axios.post('/api/images/upload', formData, { headers });
         setUploadedFiles(prev => [...prev, res.data.filepath]);
-      } catch (err) {
+      } catch (err: any) {
         console.error("Upload failed", err);
-        alert("Upload failed");
+        alert(err.response?.data?.detail || err.message || "Upload failed");
       }
     }
   };

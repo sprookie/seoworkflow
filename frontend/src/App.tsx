@@ -38,6 +38,9 @@ const AppContent: React.FC = () => {
     { path: '/image-studio', icon: ImageIcon, label: 'Image Studio' },
   ];
 
+  const isWorkflowActive = location.pathname === '/';
+  const isImageStudioActive = location.pathname === '/image-studio';
+
   return (
     <div className="flex h-screen bg-gray-100">
       {/* Sidebar */}
@@ -85,12 +88,19 @@ const AppContent: React.FC = () => {
 
       {/* Main Content */}
       <main className="flex-1 overflow-auto p-8">
+        <div style={{ display: isWorkflowActive ? 'block' : 'none' }}>
+          <WorkflowPage isActive={isWorkflowActive} />
+        </div>
+        <div style={{ display: isImageStudioActive ? 'block' : 'none' }}>
+          <ImageStudioPage isActive={isImageStudioActive} />
+        </div>
         <Routes>
-          <Route path="/" element={<ProtectedRoute><WorkflowPage /></ProtectedRoute>} />
-          <Route path="/image-studio" element={<ProtectedRoute><ImageStudioPage /></ProtectedRoute>} />
+          <Route path="/" element={<></>} />
+          <Route path="/image-studio" element={<></>} />
           <Route path="/settings" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
           <Route path="/settings/callback/linkedin" element={<ProtectedRoute><AuthCallbackPage platform="linkedin" /></ProtectedRoute>} />
           <Route path="/settings/callback/instagram" element={<ProtectedRoute><AuthCallbackPage platform="instagram" /></ProtectedRoute>} />
+          <Route path="*" element={<Navigate to="/" />} />
         </Routes>
       </main>
     </div>

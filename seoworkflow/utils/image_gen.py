@@ -108,8 +108,12 @@ def generate_image(
         )
         
         if response.status_code != 200:
-            print(f"Error: {response.text}")
-            return []
+            try:
+                err_json = response.json()
+                err_msg = err_json.get("error", {}).get("message") or err_json.get("message") or response.text
+            except Exception:
+                err_msg = response.text
+            raise RuntimeError(f"OpenRouter request failed ({response.status_code}): {err_msg}")
         
         result = response.json()
         saved_files = []
@@ -119,18 +123,36 @@ def generate_image(
             
             # Check for images in the special 'images' field (OpenRouter/Provider specific)
             if message.get("images"):
-                image = message["images"][0]
-                if isinstance(image, dict) and "image_url" in image:
-                    image_url = image["image_url"]["url"]
-                    saved_file = save_base64_image(image_url, f"{output_prefix}")
-                    if saved_file:
-                        saved_files.append(saved_file)
-            elif message.get("content") and "data:image" in message.get("content"):
-                # Very basic check, normally wouldn't rely on parsing content for URLs without regex
-                pass
+                for i, image in enumerate(message["images"]):
+                    if isinstance(image, dict) and "image_url" in image:
+                        image_url = image["image_url"].get("url") if isinstance(image["image_url"], dict) else image["image_url"]
+                        if isinstance(image_url, str):
+                            saved_file = save_base64_image(image_url, f"{output_prefix}_{i}")
+                            if saved_file:
+                                saved_files.append(saved_file)
+                    elif isinstance(image, str):
+                        saved_file = save_base64_image(image, f"{output_prefix}_{i}")
+                        if saved_file:
+                            saved_files.append(saved_file)
+            else:
+                content_val = message.get("content")
+                if isinstance(content_val, list):
+                    for i, part in enumerate(content_val):
+                        if not isinstance(part, dict):
+                            continue
+                        image_url_obj = part.get("image_url")
+                        if isinstance(image_url_obj, dict):
+                            url = image_url_obj.get("url")
+                            if isinstance(url, str):
+                                saved_file = save_base64_image(url, f"{output_prefix}_{i}")
+                                if saved_file:
+                                    saved_files.append(saved_file)
+                        elif isinstance(image_url_obj, str):
+                            saved_file = save_base64_image(image_url_obj, f"{output_prefix}_{i}")
+                            if saved_file:
+                                saved_files.append(saved_file)
                 
         return saved_files
 
     except Exception as e:
-        print(f"Exception during request: {e}")
-        return []
+        raise RuntimeError(str(e))

@@ -133,7 +133,11 @@ interface Thread {
   created_at: string;
 }
 
-const WorkflowPage: React.FC = () => {
+type WorkflowPageProps = {
+  isActive: boolean;
+};
+
+const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
   const { token } = useAuth();
   const [threads, setThreads] = useState<Thread[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
@@ -163,15 +167,22 @@ const WorkflowPage: React.FC = () => {
   const [isGeneratingImage, setIsGeneratingImage] = useState(false);
   const [localImages, setLocalImages] = useState<string[]>([]);
   const [imageVersions, setImageVersions] = useState<Record<string, number>>({});
-  const [cacheSeed] = useState(() => Date.now());
+  const hasFetchedThreadsRef = useRef(false);
+  const [isDocVisible, setIsDocVisible] = useState(() => {
+    if (typeof document === 'undefined') return true;
+    return document.visibilityState === 'visible';
+  });
 
   // Helper to get image URL with token
   const getImageUrl = (path: string) => {
     const filename = path.split(/[\\/]/).pop();
-    const v = imageVersions[path] ?? cacheSeed;
-    // Add token for secure access
-    const tokenParam = token ? `&token=${encodeURIComponent(token)}` : '';
-    return `/api/images/image/${filename}?v=${encodeURIComponent(String(v))}${tokenParam}`;
+    if (!filename) return '';
+    const qs = new URLSearchParams();
+    const version = imageVersions[path];
+    if (typeof version === 'number') qs.set('v', String(version));
+    if (token) qs.set('token', token);
+    const query = qs.toString();
+    return `/api/images/image/${filename}${query ? `?${query}` : ''}`;
   };
 
   const handleImageGenerate = async () => {
@@ -212,37 +223,52 @@ const WorkflowPage: React.FC = () => {
   
 
 
-  // Fetch threads on mount
   useEffect(() => {
-    fetchThreads();
+    if (typeof document === 'undefined') return;
+    const handler = () => setIsDocVisible(document.visibilityState === 'visible');
+    document.addEventListener('visibilitychange', handler);
+    return () => document.removeEventListener('visibilitychange', handler);
   }, []);
 
-  // Poll active thread state
+  useEffect(() => {
+    if (!isActive || !isDocVisible || hasFetchedThreadsRef.current) return;
+    hasFetchedThreadsRef.current = true;
+    fetchThreads();
+  }, [isActive, isDocVisible]);
+
   useEffect(() => {
     if (activeThreadId && activeThreadId !== 'new') {
-      // Clear previous logs/result
       setLogs([]);
       setResult(null);
       setInterrupt(null);
       setEditedArticle("");
       hasLoadedDraftRef.current = false;
-      
-      if (pollIntervalRef.current) {
-        clearInterval(pollIntervalRef.current);
-      }
-      pollIntervalRef.current = setInterval(() => fetchThreadState(activeThreadId), 3000);
-      
-      // Initial fetch
-      fetchThreadState(activeThreadId);
-      
-      return () => {
-        if (pollIntervalRef.current) {
-          clearInterval(pollIntervalRef.current);
-          pollIntervalRef.current = null;
-        }
-      };
     }
   }, [activeThreadId]);
+
+  useEffect(() => {
+    if (!activeThreadId || activeThreadId === 'new' || !isActive || !isDocVisible) {
+      if (pollIntervalRef.current) {
+        clearInterval(pollIntervalRef.current);
+        pollIntervalRef.current = null;
+      }
+      return;
+    }
+
+    if (pollIntervalRef.current) {
+      clearInterval(pollIntervalRef.current);
+    }
+
+    pollIntervalRef.current = setInterval(() => fetchThreadState(activeThreadId), 3000);
+    fetchThreadState(activeThreadId);
+
+    return () => {
+      if (pollIntervalRef.current) {
+        clearInterval(pollIntervalRef.current);
+        pollIntervalRef.current = null;
+      }
+    };
+  }, [activeThreadId, isActive, isDocVisible]);
 
   const fetchThreads = async () => {
     try {
@@ -364,7 +390,7 @@ const WorkflowPage: React.FC = () => {
           setInterrupt(null); 
           
           // Restart polling if stopped
-          if (!pollIntervalRef.current) {
+          if (!pollIntervalRef.current && isActive && isDocVisible) {
             fetchThreadState(activeThreadId);
             pollIntervalRef.current = setInterval(() => fetchThreadState(activeThreadId), 3000);
           }
