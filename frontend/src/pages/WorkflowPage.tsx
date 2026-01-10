@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
-import useSWR from 'swr';
 import { Play, Loader2, FileText, CheckCircle, Plus, Trash2, RefreshCw, Wand2, Image as ImageIcon, Download, Edit2, X, Eye, Code } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -196,53 +195,6 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
   const [brandProfilesLoading, setBrandProfilesLoading] = useState(false);
   const [brandProfileSaving, setBrandProfileSaving] = useState(false);
 
-  // SWR Fetcher
-  const fetcher = (url: string) => axios.get(url).then(res => res.data);
-
-  // 1. Optimize Threads List Fetching with SWR
-  const { data: threadsData, mutate: mutateThreads } = useSWR(
-    isActive && isDocVisible ? '/api/images/api/threads' : null,
-    fetcher,
-    {
-      refreshInterval: 10000, // Poll every 10s
-      revalidateOnFocus: true,
-      dedupingInterval: 2000,
-    }
-  );
-
-  // Sync SWR data to local state to maintain compatibility with existing logic
-  useEffect(() => {
-    if (threadsData) {
-      setThreads(threadsData);
-      // Initialize activeThreadId if needed
-      if (threadsData.length > 0 && !activeThreadId) {
-        // Only set if we don't have one, but be careful not to override user selection if logic was different
-        // The original logic was: if (res.data.length > 0 && !activeThreadId) setActiveThreadId(res.data[0].thread_id);
-        // We'll keep that behavior but only on first load
-        setActiveThreadId(prev => prev ? prev : threadsData[0].thread_id);
-      }
-    }
-  }, [threadsData]);
-
-  // 2. Optimize Single Thread State Fetching with SWR
-  // Only fetch if we have an ID and it's not 'new'
-  const shouldFetchState = activeThreadId && activeThreadId !== 'new' && isActive && isDocVisible;
-  const { data: threadStateData, mutate: mutateThreadState } = useSWR(
-    shouldFetchState ? `/api/images/workflow/state/${activeThreadId}` : null,
-    fetcher,
-    {
-      revalidateOnFocus: false, // Don't re-fetch immediately on window focus
-      dedupingInterval: 5000,   // Cache for 5 seconds to avoid switching thrashing
-    }
-  );
-
-  // Apply snapshot when SWR data updates
-  useEffect(() => {
-    if (threadStateData && activeThreadId) {
-      applyThreadSnapshot(activeThreadId, threadStateData);
-    }
-  }, [threadStateData, activeThreadId]);
-
   // Helper to get image URL with token
   const getImageUrl = (path: string) => {
     const filename = path.split(/[\\/]/).pop();
@@ -300,18 +252,14 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
     return () => document.removeEventListener('visibilitychange', handler);
   }, []);
 
-  // Removed manual fetchThreads useEffect since SWR handles it
-  // useEffect(() => {
-  //   if (!isActive || !isDocVisible || hasFetchedThreadsRef.current) return;
-  //   hasFetchedThreadsRef.current = true;
-  //   fetchThreads();
-  // }, [isActive, isDocVisible]);
+  useEffect(() => {
+    if (!isActive || !isDocVisible || hasFetchedThreadsRef.current) return;
+    hasFetchedThreadsRef.current = true;
+    fetchThreads();
+  }, [isActive, isDocVisible]);
 
   useEffect(() => {
     if (activeThreadId && activeThreadId !== 'new') {
-      // Don't clear logs immediately if we have cached data, but for now keeping behavior simple
-      // Optimization: Check if we are switching to a thread that already has data in SWR cache?
-      // For now, let's keep clearing to ensure clean state, but SWR will fill it fast.
       setLogs([]);
       setResult(null);
       setInterrupt(null);
@@ -319,7 +267,6 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
       hasLoadedDraftRef.current = false;
     }
   }, [activeThreadId]);
-
 
   useEffect(() => {
     if (activeThreadId !== 'new') return;
@@ -470,37 +417,32 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
       stopStateStream();
       return;
     }
-    
-    // We rely on SWR (threadStateData) for the initial fetch now.
-    // fetchThreadState(activeThreadId); // Removed explicit call
-    
-    // Check if we really need SSE
-    // If the thread is in a terminal state, we might not need to connect SSE at all, 
-    // unless we want to catch a "restart" event. 
-    // For now, let's be conservative: always connect, but we could optimize later.
-    // Optimization: If status is completed/stopped/error, delay connection or skip?
-    const currentThread = threads.find(t => t.thread_id === activeThreadId);
-    const isTerminal = ["completed", "stopped", "error", "not_found"].includes(currentThread?.status || "");
-    
-    if (!isTerminal) {
-       startStateStream(activeThreadId);
-    } else {
-       // Even if terminal, we might want to ensure we have the latest state if SWR was stale
-       // But SWR handles that. So we can skip SSE to save bandwidth.
-       stopStateStream();
-    }
+    fetchThreadState(activeThreadId);
+    startStateStream(activeThreadId);
 
     return () => stopStateStream();
-  }, [activeThreadId, isActive, isDocVisible, token, threads]); // Added threads dependency to check status
+  }, [activeThreadId, isActive, isDocVisible, token]);
 
-  // Keep fetchThreads for manual refresh button
   const fetchThreads = async () => {
-    mutateThreads();
+    try {
+      const res = await axios.get('/api/images/api/threads');
+      setThreads(res.data);
+      if (res.data.length > 0 && !activeThreadId) {
+        setActiveThreadId(res.data[0].thread_id);
+      }
+    } catch (err) {
+      console.error("Failed to fetch threads", err);
+    }
   };
 
-  const fetchThreadState = async (_threadId?: string) => {
-     // Trigger SWR revalidation
-     mutateThreadState();
+  const fetchThreadState = async (threadId: string) => {
+    try {
+      const res = await axios.get(`/api/images/workflow/state/${threadId}`);
+      applyThreadSnapshot(threadId, res.data);
+
+    } catch (err) {
+      console.error("Failed to fetch thread state", err);
+    }
   };
 
   const handleCreateThread = async () => {
@@ -581,7 +523,7 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
       axios.post('/api/images/workflow/start', payload).catch(err => console.error("Workflow start background error:", err));
 
       // Immediate UI update
-      await mutateThreads(); // Refresh list via SWR
+      await fetchThreads();
       setActiveThreadId(threadId);
       
     } catch (err: any) {
@@ -632,7 +574,7 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
     if (confirm("Are you sure?")) {
       await axios.delete(`/api/images/api/threads/${tId}`);
       if (activeThreadId === tId) setActiveThreadId(null);
-      mutateThreads();
+      fetchThreads();
     }
   };
 

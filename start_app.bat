@@ -43,7 +43,7 @@ echo    Node.js dependencies ready.
 echo.
 echo [3/4] Starting Backend Services...
 start "FastAPI Image Backend" cmd /k "call .venv\Scripts\activate.bat && python backend_server.py"
-start "LangGraph API" cmd /k "call .venv\Scripts\activate.bat && langgraph dev --allow-blocking"
+start "LangGraph API" cmd /k "call .venv\Scripts\activate.bat && langgraph dev"
 
 :: 4. Start Frontend
 echo.
