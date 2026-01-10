@@ -17,6 +17,7 @@ from seoworkflow.config.reference import get_check_criteria, get_reference_artic
 from seoworkflow.prompts import (
     PARSE_PAGE_STRUCTURE_PROMPT,
     GENERATE_PRODUCT_INFO_PROMPT,
+    BRAND_PROFILE_ANALYZE_PROMPT,
     GENERATE_CANDIDATES_PROMPT,
     SCORE_TOPICS_PROMPT,
     GENERATE_BRIEF_PROMPT,
@@ -117,13 +118,44 @@ async def n0_create_task(state: BlogState) -> BlogState:
     return {"task_id": task_id, "logs": ["n0_任务创建"]}
 
 
-async def n1_load_brand_profile(state: BlogState) -> BlogState:
-    brand_in = state.get("brand_profile")
+async def n1_load_brand_profile(state: BlogState, runtime) -> BlogState:
+    brand_in = state.get("brand_profile") or {}
     product_name = state.get("product_name") or ""
     main_keyword = state.get("main_keyword") or ""
-    
-    brand = get_default_brand_profile(product_name, main_keyword, brand_in)
-    return {"brand_profile": brand, "logs": ["n1_品牌画像/素材加载"]}
+    auto_brand_profile = bool(state.get("auto_brand_profile"))
+
+    raw_resp = None
+    analyzed = {}
+    if auto_brand_profile:
+        client = await _get_client(runtime)
+        provider = _get_provider(state, reasoner=False)
+        lang_inst = _get_language_instruction(state)
+        data = {
+            "product_name": product_name,
+            "main_keyword": main_keyword,
+            "brand_seed": brand_in,
+        }
+
+        raw_resp = await client.one_step_chat(
+            [
+                {
+                    "role": "user",
+                    "content": f"{BRAND_PROFILE_ANALYZE_PROMPT}\n{lang_inst}\n\nInput Data:\n{json.dumps(data, ensure_ascii=False, default=str)}",
+                }
+            ],
+            provider=provider,
+        )
+        analyzed = parse_json_output(raw_resp)
+        if not isinstance(analyzed, dict):
+            analyzed = {}
+
+    merged_seed = {**analyzed, **brand_in}
+    brand_profile = get_default_brand_profile(product_name, main_keyword, merged_seed)
+
+    out = {"brand_profile": brand_profile, "logs": ["n1_品牌画像/素材加载"]}
+    if raw_resp:
+        out["brand_profile_raw"] = raw_resp
+    return out
 
 
 async def _get_client(runtime) -> LLMClient:

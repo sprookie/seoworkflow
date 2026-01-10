@@ -7,15 +7,15 @@ import hashlib
 import uuid
 import requests
 import json
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 from datetime import datetime, timedelta
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Depends, status, Header
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Depends, status, Header, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from pydantic import BaseModel
 from dotenv import load_dotenv
-from sqlalchemy import create_engine, Column, Integer, String, DateTime, ForeignKey, Text, text, inspect
+from sqlalchemy import create_engine, Column, Integer, String, DateTime, ForeignKey, Text, text, inspect, func
 from sqlalchemy.orm import sessionmaker, declarative_base, Session, relationship
 from passlib.context import CryptContext
 from jose import JWTError, jwt
@@ -85,6 +85,7 @@ class Organization(Base):
     members = relationship("OrganizationMember", back_populates="organization")
     threads = relationship("Thread", back_populates="organization")
     images = relationship("Image", back_populates="organization")
+    brand_profiles = relationship("BrandProfile", back_populates="organization")
 
 class OrganizationMember(Base):
     __tablename__ = "organization_members"
@@ -107,6 +108,7 @@ class User(Base):
     images = relationship("Image", back_populates="user")
     social_connections = relationship("SocialConnection", back_populates="user")
     memberships = relationship("OrganizationMember", back_populates="user")
+    brand_profiles = relationship("BrandProfile", back_populates="user")
 
 class Thread(Base):
     __tablename__ = "threads"
@@ -153,6 +155,19 @@ class SocialConnection(Base):
     account_name = Column(String, nullable=True)
     
     user = relationship("User", back_populates="social_connections")
+
+class BrandProfile(Base):
+    __tablename__ = "brand_profiles"
+    id = Column(Integer, primary_key=True, index=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=True)
+    user_id = Column(Integer, ForeignKey("users.id"))
+    name = Column(String, index=True)
+    profile_json = Column(Text)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    user = relationship("User", back_populates="brand_profiles")
+    organization = relationship("Organization", back_populates="brand_profiles")
 
 Base.metadata.create_all(bind=engine)
 
@@ -225,6 +240,8 @@ def _ensure_indexes():
             conn.execute(text("CREATE INDEX IF NOT EXISTS idx_images_org_created_at ON images (organization_id, created_at)"))
             conn.execute(text("CREATE INDEX IF NOT EXISTS idx_images_user_created_at ON images (user_id, created_at)"))
             conn.execute(text("CREATE INDEX IF NOT EXISTS idx_social_user_platform ON social_connections (user_id, platform)"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS idx_brand_profiles_org_created_at ON brand_profiles (organization_id, created_at)"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS idx_brand_profiles_user_created_at ON brand_profiles (user_id, created_at)"))
     except Exception as e:
         print(f"Warning: failed to ensure indexes: {e}")
 
@@ -409,6 +426,44 @@ async def get_current_user_from_query_or_header(
         
     return await get_current_user(token=auth_token, db=db)
 
+def _resolve_current_org_for_user(db: Session, current_user: "User", org_id: Optional[str]) -> "Organization":
+    if org_id is not None:
+        try:
+            parsed_org_id = int(org_id)
+        except Exception:
+            raise HTTPException(status_code=400, detail="Invalid org_id")
+
+        membership = (
+            db.query(OrganizationMember)
+            .filter(
+                OrganizationMember.user_id == current_user.id,
+                OrganizationMember.organization_id == parsed_org_id,
+            )
+            .first()
+        )
+        if not membership:
+            raise HTTPException(status_code=403, detail="Not authorized")
+        return membership.organization
+
+    membership = (
+        db.query(OrganizationMember)
+        .filter(OrganizationMember.user_id == current_user.id)
+        .order_by(OrganizationMember.created_at.asc())
+        .first()
+    )
+    if membership:
+        return membership.organization
+
+    org = Organization(name=f"{current_user.username}'s Workspace")
+    db.add(org)
+    db.commit()
+    db.refresh(org)
+
+    mem = OrganizationMember(user_id=current_user.id, organization_id=org.id, role="owner")
+    db.add(mem)
+    db.commit()
+    return org
+
 # --- App Setup ---
 app = FastAPI(title="SEO Workflow Backend", version="2.0.0")
 
@@ -458,6 +513,21 @@ class ThreadResponse(BaseModel):
     model_provider: str
     status: str
     created_at: datetime
+
+class BrandProfileCreate(BaseModel):
+    name: str
+    profile: Dict[str, Any]
+
+class BrandProfileUpdate(BaseModel):
+    name: Optional[str] = None
+    profile: Optional[Dict[str, Any]] = None
+
+class BrandProfileOut(BaseModel):
+    id: int
+    name: str
+    profile: Dict[str, Any]
+    created_at: datetime
+    updated_at: datetime
 
 # --- Routes ---
 
@@ -530,9 +600,137 @@ async def refresh_token(request: RefreshTokenRequest, db: Session = Depends(get_
 async def read_users_me(current_user: User = Depends(get_current_user)):
     return {"username": current_user.username, "id": current_user.id}
 
+def _if_none_match_matches(if_none_match_value: Optional[str], etag: str) -> bool:
+    if not if_none_match_value:
+        return False
+    if if_none_match_value.strip() == "*":
+        return True
+    parts = [p.strip() for p in if_none_match_value.split(",") if p.strip()]
+    return etag in parts or f"W/{etag}" in parts
+
+def _cache_headers(etag: str) -> dict:
+    return {
+        "ETag": etag,
+        "Cache-Control": "private, max-age=0, must-revalidate",
+        "Vary": "Authorization, X-Org-ID",
+    }
+
+@app.get("/api/brand-profiles", response_model=List[BrandProfileOut])
+def list_brand_profiles(
+    current_user: User = Depends(get_current_user),
+    current_org: Organization = Depends(get_current_org),
+    db: Session = Depends(get_db),
+):
+    items = (
+        db.query(BrandProfile)
+        .filter(
+            (BrandProfile.organization_id == current_org.id)
+            | ((BrandProfile.organization_id == None) & (BrandProfile.user_id == current_user.id))
+        )
+        .order_by(BrandProfile.created_at.desc())
+        .all()
+    )
+    out: List[BrandProfileOut] = []
+    for it in items:
+        try:
+            profile = json.loads(it.profile_json) if it.profile_json else {}
+        except Exception:
+            profile = {}
+        out.append(
+            BrandProfileOut(
+                id=it.id,
+                name=it.name,
+                profile=profile,
+                created_at=it.created_at,
+                updated_at=it.updated_at or it.created_at,
+            )
+        )
+    return out
+
+@app.post("/api/brand-profiles", response_model=BrandProfileOut)
+def create_brand_profile(
+    req: BrandProfileCreate,
+    current_user: User = Depends(get_current_user),
+    current_org: Organization = Depends(get_current_org),
+    db: Session = Depends(get_db),
+):
+    bp = BrandProfile(
+        organization_id=current_org.id,
+        user_id=current_user.id,
+        name=req.name,
+        profile_json=json.dumps(req.profile, ensure_ascii=False, default=str),
+    )
+    db.add(bp)
+    db.commit()
+    db.refresh(bp)
+    return BrandProfileOut(
+        id=bp.id,
+        name=bp.name,
+        profile=req.profile,
+        created_at=bp.created_at,
+        updated_at=bp.updated_at or bp.created_at,
+    )
+
+@app.put("/api/brand-profiles/{brand_profile_id}", response_model=BrandProfileOut)
+def update_brand_profile(
+    brand_profile_id: int,
+    req: BrandProfileUpdate,
+    current_user: User = Depends(get_current_user),
+    current_org: Organization = Depends(get_current_org),
+    db: Session = Depends(get_db),
+):
+    bp = db.query(BrandProfile).filter(BrandProfile.id == brand_profile_id).first()
+    if not bp:
+        raise HTTPException(status_code=404, detail="Brand profile not found")
+
+    is_owner = bp.organization_id == current_org.id or (bp.organization_id is None and bp.user_id == current_user.id)
+    if not is_owner:
+        raise HTTPException(status_code=403, detail="Not authorized")
+
+    if req.name is not None:
+        bp.name = req.name
+    if req.profile is not None:
+        bp.profile_json = json.dumps(req.profile, ensure_ascii=False, default=str)
+    db.commit()
+    db.refresh(bp)
+
+    try:
+        profile = json.loads(bp.profile_json) if bp.profile_json else {}
+    except Exception:
+        profile = {}
+
+    return BrandProfileOut(
+        id=bp.id,
+        name=bp.name,
+        profile=profile,
+        created_at=bp.created_at,
+        updated_at=bp.updated_at or bp.created_at,
+    )
+
+@app.delete("/api/brand-profiles/{brand_profile_id}")
+def delete_brand_profile(
+    brand_profile_id: int,
+    current_user: User = Depends(get_current_user),
+    current_org: Organization = Depends(get_current_org),
+    db: Session = Depends(get_db),
+):
+    bp = db.query(BrandProfile).filter(BrandProfile.id == brand_profile_id).first()
+    if not bp:
+        raise HTTPException(status_code=404, detail="Brand profile not found")
+
+    is_owner = bp.organization_id == current_org.id or (bp.organization_id is None and bp.user_id == current_user.id)
+    if not is_owner:
+        raise HTTPException(status_code=403, detail="Not authorized")
+
+    db.delete(bp)
+    db.commit()
+    return {"status": "deleted"}
+
 # --- Thread Management ---
 @app.get("/api/threads", response_model=List[ThreadResponse])
 def get_user_threads(
+    request: Request,
+    response: Response,
     current_user: User = Depends(get_current_user), 
     current_org: Organization = Depends(get_current_org),
     db: Session = Depends(get_db)
@@ -540,10 +738,38 @@ def get_user_threads(
     # SaaS: Filter by Organization OR User (for legacy)
     # Ideally, we should migrate all old threads to the default org.
     # Here we check both for compatibility.
-    return db.query(Thread).filter(
+    q = db.query(Thread).filter(
         (Thread.organization_id == current_org.id) | 
         ((Thread.organization_id == None) & (Thread.user_id == current_user.id))
-    ).order_by(Thread.created_at.desc()).all()
+    )
+
+    stats = q.with_entities(
+        func.count(Thread.id),
+        func.max(Thread.created_at),
+        func.max(Thread.last_state_updated_at),
+    ).one()
+    count_val, max_created, max_state_updated = stats
+    etag_seed = json.dumps(
+        {
+            "scope": "threads",
+            "org_id": current_org.id,
+            "user_id": current_user.id,
+            "count": int(count_val or 0),
+            "max_created_at": (max_created.isoformat() if max_created else None),
+            "max_state_updated_at": (max_state_updated.isoformat() if max_state_updated else None),
+        },
+        sort_keys=True,
+        ensure_ascii=False,
+        default=str,
+    )
+    etag = f"\"{hashlib.sha1(etag_seed.encode('utf-8')).hexdigest()}\""
+
+    if _if_none_match_matches(request.headers.get("if-none-match"), etag):
+        return Response(status_code=304, headers=_cache_headers(etag))
+
+    threads = q.order_by(Thread.created_at.desc()).all()
+    response.headers.update(_cache_headers(etag))
+    return threads
 
 @app.post("/api/threads")
 def create_user_thread(
@@ -690,15 +916,42 @@ async def generate(
 
 @app.get("/api/gallery")
 def get_user_gallery(
+    request: Request,
+    response: Response,
     current_user: User = Depends(get_current_user), 
     current_org: Organization = Depends(get_current_org),
     db: Session = Depends(get_db)
 ):
     # SaaS: Filter by Org
-    images = db.query(Image).filter(
+    q = db.query(Image).filter(
         (Image.organization_id == current_org.id) | 
         ((Image.organization_id == None) & (Image.user_id == current_user.id))
-    ).order_by(Image.created_at.desc()).all()
+    )
+
+    stats = q.with_entities(
+        func.count(Image.id),
+        func.max(Image.created_at),
+    ).one()
+    count_val, max_created = stats
+    etag_seed = json.dumps(
+        {
+            "scope": "gallery",
+            "org_id": current_org.id,
+            "user_id": current_user.id,
+            "count": int(count_val or 0),
+            "max_created_at": (max_created.isoformat() if max_created else None),
+        },
+        sort_keys=True,
+        ensure_ascii=False,
+        default=str,
+    )
+    etag = f"\"{hashlib.sha1(etag_seed.encode('utf-8')).hexdigest()}\""
+
+    if _if_none_match_matches(request.headers.get("if-none-match"), etag):
+        return Response(status_code=304, headers=_cache_headers(etag))
+
+    images = q.order_by(Image.created_at.desc()).all()
+    response.headers.update(_cache_headers(etag))
     return [img.filepath for img in images]
 
 @app.get("/image/{filename}")
@@ -949,6 +1202,9 @@ class WorkflowStartRequest(BaseModel):
     user_revision_prompt: Optional[str] = None
     model_provider: Optional[str] = "deepseek"
     app_type: Optional[str] = "seo_blog"
+    brand_profile_id: Optional[int] = None
+    brand_profile: Optional[Dict[str, Any]] = None
+    auto_brand_profile: bool = False
     # LinkedIn
     linkedin_competitors: Optional[List[str]] = None
     target_audience_persona: Optional[str] = None
@@ -1013,6 +1269,21 @@ async def start_workflow(
         else:
             social_tokens[conn.platform] = access_token
 
+    resolved_brand_profile = None
+    if req.brand_profile_id is not None:
+        bp = db.query(BrandProfile).filter(BrandProfile.id == req.brand_profile_id).first()
+        if not bp:
+            raise HTTPException(status_code=404, detail="Brand profile not found")
+        is_owner = bp.organization_id == current_org.id or (bp.organization_id is None and bp.user_id == current_user.id)
+        if not is_owner:
+            raise HTTPException(status_code=403, detail="Not authorized")
+        try:
+            resolved_brand_profile = json.loads(bp.profile_json) if bp.profile_json else {}
+        except Exception:
+            resolved_brand_profile = {}
+    elif req.brand_profile is not None:
+        resolved_brand_profile = req.brand_profile
+
     input_state = {
         "schema_version": 1, # P1-2: Schema Version
         "product_name": req.product_name,
@@ -1023,6 +1294,8 @@ async def start_workflow(
         "user_revision_prompt": req.user_revision_prompt,
         "model_provider": req.model_provider,
         "app_type": req.app_type,
+        "brand_profile": resolved_brand_profile,
+        "auto_brand_profile": req.auto_brand_profile,
         "linkedin_competitors": req.linkedin_competitors,
         "target_audience_persona": req.target_audience_persona,
         "auto_generate_images": req.auto_generate_images,
@@ -1107,18 +1380,12 @@ def _derive_status(db_status: str, run_status: Optional[str], interrupt_value) -
 
     return db_status
 
-@app.get("/workflow/state/{thread_id}")
-async def get_workflow_state(
-    thread_id: str,
-    current_user: User = Depends(get_current_user),
-    current_org: Organization = Depends(get_current_org),
-    db: Session = Depends(get_db),
-):
+async def _compute_workflow_state_snapshot(thread_id: str, current_user: "User", current_org: "Organization", db: Session) -> dict:
     try:
         db_thread = db.query(Thread).filter(Thread.thread_id == thread_id).first()
         if not db_thread:
-             return {"values": {}, "next": [], "interrupt": None, "status": "not_found"}
-        
+            return {"values": {}, "next": [], "interrupt": None, "status": "not_found"}
+
         is_owner = False
         if db_thread.organization_id == current_org.id:
             is_owner = True
@@ -1150,13 +1417,12 @@ async def get_workflow_state(
             }
 
         state = await lg_client.threads.get_state(thread_id)
-        
+
         next_steps = state.get("next", [])
         values = state.get("values", {})
         tasks = state.get("tasks", [])
         interrupt_value = _extract_interrupt_value(tasks)
 
-        runs = []
         latest_run = None
         try:
             runs = _normalize_runs(await lg_client.runs.list(thread_id=thread_id))
@@ -1178,7 +1444,7 @@ async def get_workflow_state(
         db_thread.last_state_updated_at = datetime.utcnow()
         db_thread.status = derived_status
         db.commit()
-        
+
         return {
             "values": values,
             "next": next_steps,
@@ -1190,9 +1456,66 @@ async def get_workflow_state(
     except Exception as e:
         error_msg = str(e)
         if "404" in error_msg:
-             return {"values": {}, "next": [], "interrupt": None, "status": "not_found"}
-             
+            return {"values": {}, "next": [], "interrupt": None, "status": "not_found"}
         return {"values": {}, "next": [], "interrupt": None, "error": error_msg}
+
+@app.get("/workflow/state/{thread_id}")
+async def get_workflow_state(
+    thread_id: str,
+    current_user: User = Depends(get_current_user),
+    current_org: Organization = Depends(get_current_org),
+    db: Session = Depends(get_db),
+):
+    return await _compute_workflow_state_snapshot(thread_id=thread_id, current_user=current_user, current_org=current_org, db=db)
+
+@app.get("/workflow/stream/{thread_id}")
+async def stream_workflow_state(
+    thread_id: str,
+    request: Request,
+    token: Optional[str] = None,
+    org_id: Optional[str] = None,
+    authorization: Optional[str] = Header(None),
+    db: Session = Depends(get_db),
+):
+    current_user = await get_current_user_from_query_or_header(token, authorization, db)
+    current_org = _resolve_current_org_for_user(db, current_user, org_id)
+
+    async def event_gen():
+        last_digest = None
+        last_sent_at = 0.0
+        yield "retry: 2000\n\n"
+        while True:
+            if await request.is_disconnected():
+                break
+
+            snapshot = await _compute_workflow_state_snapshot(thread_id=thread_id, current_user=current_user, current_org=current_org, db=db)
+            payload = {"type": "state", "thread_id": thread_id, "ts": datetime.utcnow().isoformat(), "data": snapshot}
+            digest = hashlib.sha1(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
+
+            now = asyncio.get_event_loop().time()
+            should_send = digest != last_digest
+            should_ping = (now - last_sent_at) >= 15.0
+
+            if should_send:
+                last_digest = digest
+                last_sent_at = now
+                yield f"event: state\ndata: {json.dumps(payload)}\n\n"
+            elif should_ping:
+                last_sent_at = now
+                yield f"event: ping\ndata: {json.dumps({'type': 'ping', 'ts': payload['ts']})}\n\n"
+
+            status_val = snapshot.get("status")
+            if status_val in {"completed", "error", "stopped", "not_found"}:
+                break
+
+            await asyncio.sleep(1.0)
+
+    headers = {
+        "Cache-Control": "no-cache",
+        "Connection": "keep-alive",
+        "X-Accel-Buffering": "no",
+    }
+    return StreamingResponse(event_gen(), media_type="text/event-stream", headers=headers)
 
 @app.post("/workflow/resume")
 async def resume_workflow(

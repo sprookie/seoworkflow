@@ -13,6 +13,17 @@ GENERATE_PRODUCT_INFO_PROMPT = (
     "摘要100-150字，突出应用与亮点。键名必须严格一致，不要多余字段或说明，仅返回JSON。"
 )
 
+BRAND_PROFILE_ANALYZE_PROMPT = (
+    "你是一名资深品牌策略与内容运营专家。"
+    "请基于输入的产品名称(product_name)、核心关键词(main_keyword)、可选的品牌线索(brand_seed)，"
+    "自动生成一份可用于内容生产的品牌画像(JSON)。"
+    "输出必须是一个JSON对象，且仅包含以下键："
+    "brand_name, positioning, tone_of_voice, language_style, brand_values, target_audience, content_preferences。"
+    "其中：brand_values 为字符串数组；content_preferences 为字符串数组；target_audience 为对象，包含 client_type, personas(字符串数组), geo_lang。"
+    "如果 brand_seed 中有明确字段，请在不冲突的前提下吸收并保持一致。"
+    "不要输出任何额外解释、不要使用代码块。"
+)
+
 # n4_generate_candidates
 GENERATE_CANDIDATES_PROMPT = """你是一名拥有10年经验的SEO内容策略专家，擅长从产品出发制定内容选题。
 1、请先根据输入的信息、品牌调性等，分析产品的典型用户群体、主要使用场景和潜在痛点。
@@ -211,4 +222,3 @@ ANALYZE_IMAGES_PROMPT = """你是一名资深内容视觉总监。
 2. 包含风格描述（如 "photorealistic", "illustration style", "minimalist" 等，需符合品牌调性）。
 3. 避免包含文字（unless specifically needed for diagrams）。
 仅返回JSON数组。"""
-

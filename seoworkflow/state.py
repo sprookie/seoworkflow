@@ -36,6 +36,8 @@ class BlogState(TypedDict, total=False):
     product_primary_countries: Optional[List[str]]
     priority: Optional[str]
     brand_profile: Dict[str, Any]
+    auto_brand_profile: Optional[bool]
+    brand_profile_id: Optional[int]
     product_info: Dict[str, Any]
     product_info_raw: Any
     topic_pool: Dict[str, Any]

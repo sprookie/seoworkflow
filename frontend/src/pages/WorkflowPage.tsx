@@ -122,6 +122,11 @@ interface WorkflowInput {
   target_audience_persona?: string;
   // Image Generation
   auto_generate_images: boolean;
+  // Brand Tone
+  brand_mode: 'default' | 'auto' | 'saved' | 'custom';
+  brand_profile_id?: number | null;
+  brand_profile_name?: string;
+  brand_profile_json?: string;
 }
 
 interface Thread {
@@ -137,6 +142,14 @@ type WorkflowPageProps = {
   isActive: boolean;
 };
 
+type BrandProfileItem = {
+  id: number;
+  name: string;
+  profile: any;
+  created_at: string;
+  updated_at: string;
+};
+
 const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
   const { token } = useAuth();
   const [threads, setThreads] = useState<Thread[]>([]);
@@ -150,7 +163,11 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
     model_provider: 'deepseek',
     linkedin_competitors: '',
     target_audience_persona: 'Professional Gardeners, Agriculture Tech Enthusiasts',
-    auto_generate_images: false
+    auto_generate_images: false,
+    brand_mode: 'default',
+    brand_profile_id: null,
+    brand_profile_name: '',
+    brand_profile_json: ''
   });
   
   const [loading, setLoading] = useState(false);
@@ -159,7 +176,9 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
   const [interrupt, setInterrupt] = useState<any>(null);
   const [editedArticle, setEditedArticle] = useState<string>("");
   const hasLoadedDraftRef = useRef(false);
-  const pollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const eventSourceRef = useRef<EventSource | null>(null);
+  const reconnectTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reconnectAttemptRef = useRef(0);
 
   // Image Studio State
   const [imagePrompt, setImagePrompt] = useState('');
@@ -172,6 +191,9 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
     if (typeof document === 'undefined') return true;
     return document.visibilityState === 'visible';
   });
+  const [brandProfiles, setBrandProfiles] = useState<BrandProfileItem[]>([]);
+  const [brandProfilesLoading, setBrandProfilesLoading] = useState(false);
+  const [brandProfileSaving, setBrandProfileSaving] = useState(false);
 
   // Helper to get image URL with token
   const getImageUrl = (path: string) => {
@@ -247,28 +269,159 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
   }, [activeThreadId]);
 
   useEffect(() => {
-    if (!activeThreadId || activeThreadId === 'new' || !isActive || !isDocVisible) {
-      if (pollIntervalRef.current) {
-        clearInterval(pollIntervalRef.current);
-        pollIntervalRef.current = null;
-      }
+    if (activeThreadId !== 'new') return;
+    fetchBrandProfiles();
+  }, [activeThreadId, token]);
+
+  const fetchBrandProfiles = async () => {
+    if (!token) return;
+    setBrandProfilesLoading(true);
+    try {
+      const res = await axios.get('/api/images/api/brand-profiles');
+      setBrandProfiles(Array.isArray(res.data) ? res.data : []);
+    } catch (err) {
+      console.error("Failed to fetch brand profiles", err);
+    } finally {
+      setBrandProfilesLoading(false);
+    }
+  };
+
+  const parseBrandProfileJson = (raw: string) => {
+    const trimmed = (raw || '').trim();
+    if (!trimmed) return null;
+    return JSON.parse(trimmed);
+  };
+
+  const handleSaveBrandProfile = async () => {
+    const name = (input.brand_profile_name || '').trim();
+    if (!name) {
+      alert("Please enter a brand profile name.");
+      return;
+    }
+    let profile: any;
+    try {
+      profile = parseBrandProfileJson(input.brand_profile_json || '');
+    } catch (e: any) {
+      alert(e?.message || "Invalid JSON");
+      return;
+    }
+    if (!profile || typeof profile !== 'object') {
+      alert("Brand profile JSON must be an object.");
       return;
     }
 
-    if (pollIntervalRef.current) {
-      clearInterval(pollIntervalRef.current);
+    setBrandProfileSaving(true);
+    try {
+      const res = await axios.post('/api/images/api/brand-profiles', { name, profile });
+      const created = res.data as BrandProfileItem;
+      await fetchBrandProfiles();
+      setInput(prev => ({
+        ...prev,
+        brand_mode: 'saved',
+        brand_profile_id: created?.id ?? prev.brand_profile_id
+      }));
+    } catch (err: any) {
+      console.error("Failed to save brand profile", err);
+      alert(err.response?.data?.detail || err.message || "Failed to save brand profile");
+    } finally {
+      setBrandProfileSaving(false);
+    }
+  };
+
+  const applyThreadSnapshot = (threadId: string, snapshot: any) => {
+    const { values, interrupt: interruptData, status } = snapshot || {};
+
+    if (status) {
+      setThreads(prev => prev.map(t => (t.thread_id === threadId ? { ...t, status } : t)));
     }
 
-    pollIntervalRef.current = setInterval(() => fetchThreadState(activeThreadId), 3000);
-    fetchThreadState(activeThreadId);
-
-    return () => {
-      if (pollIntervalRef.current) {
-        clearInterval(pollIntervalRef.current);
-        pollIntervalRef.current = null;
+    if (values) {
+      if (Array.isArray(values.logs) && values.logs.length > 0) {
+        setLogs(prev => (values.logs.length >= prev.length ? (values.logs as string[]) : prev));
       }
+      if (values.final_article && !interruptData) {
+        setResult(values);
+      }
+    }
+
+    if (interruptData) {
+      setInterrupt(interruptData);
+      if (!hasLoadedDraftRef.current) {
+        setEditedArticle(interruptData.current_draft || "");
+        hasLoadedDraftRef.current = true;
+      }
+    } else {
+      setInterrupt(null);
+    }
+  };
+
+  const stopStateStream = () => {
+    if (reconnectTimeoutRef.current) {
+      clearTimeout(reconnectTimeoutRef.current);
+      reconnectTimeoutRef.current = null;
+    }
+    reconnectAttemptRef.current = 0;
+    if (eventSourceRef.current) {
+      eventSourceRef.current.close();
+      eventSourceRef.current = null;
+    }
+  };
+
+  const startStateStream = (threadId: string) => {
+    stopStateStream();
+    if (!token) return;
+
+    const qs = new URLSearchParams({ token });
+    const url = `/api/images/workflow/stream/${encodeURIComponent(threadId)}?${qs.toString()}`;
+
+    const es = new EventSource(url);
+    eventSourceRef.current = es;
+
+    es.addEventListener('state', (evt: MessageEvent) => {
+      try {
+        const payload = JSON.parse(evt.data);
+        const snapshot = payload?.data;
+        applyThreadSnapshot(threadId, snapshot);
+        const statusVal = snapshot?.status;
+        if (statusVal === "completed" || statusVal === "error" || statusVal === "stopped" || statusVal === "not_found") {
+          stopStateStream();
+        }
+      } catch {
+      }
+    });
+
+    es.addEventListener('ping', () => {
+      reconnectAttemptRef.current = 0;
+    });
+
+    es.onerror = () => {
+      if (!isActive || !isDocVisible) return;
+      if (eventSourceRef.current !== es) return;
+      es.close();
+      eventSourceRef.current = null;
+
+      const attempt = reconnectAttemptRef.current + 1;
+      reconnectAttemptRef.current = attempt;
+      const delayMs = Math.min(15000, 1000 * Math.pow(2, Math.min(6, attempt)));
+
+      if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
+      reconnectTimeoutRef.current = setTimeout(() => {
+        if (!isActive || !isDocVisible) return;
+        if (activeThreadId === threadId) startStateStream(threadId);
+      }, delayMs);
     };
-  }, [activeThreadId, isActive, isDocVisible]);
+  };
+
+  useEffect(() => {
+    if (!activeThreadId || activeThreadId === 'new' || !isActive || !isDocVisible) {
+      stopStateStream();
+      return;
+    }
+    fetchThreadState(activeThreadId);
+    startStateStream(activeThreadId);
+
+    return () => stopStateStream();
+  }, [activeThreadId, isActive, isDocVisible, token]);
 
   const fetchThreads = async () => {
     try {
@@ -285,40 +438,7 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
   const fetchThreadState = async (threadId: string) => {
     try {
       const res = await axios.get(`/api/images/workflow/state/${threadId}`);
-      const { values, interrupt: interruptData, status } = res.data;
-
-      if (status && activeThreadId === threadId) {
-        setThreads(prev => prev.map(t => (t.thread_id === threadId ? { ...t, status } : t)));
-      }
-      
-      if (values) {
-        // Update logs
-        if (Array.isArray(values.logs) && values.logs.length > 0) {
-          setLogs(prev => (values.logs.length >= prev.length ? (values.logs as string[]) : prev));
-        }
-        
-        // Check for final result if finished
-        if (values.final_article && !interruptData) {
-          setResult(values);
-        }
-      }
-
-      if (interruptData) {
-          setInterrupt(interruptData);
-          if (!hasLoadedDraftRef.current) {
-            setEditedArticle(interruptData.current_draft || "");
-            hasLoadedDraftRef.current = true;
-          }
-      } else {
-          setInterrupt(null);
-      }
-
-      if (status === "completed" || status === "error" || status === "stopped") {
-        if (pollIntervalRef.current) {
-          clearInterval(pollIntervalRef.current);
-          pollIntervalRef.current = null;
-        }
-      }
+      applyThreadSnapshot(threadId, res.data);
 
     } catch (err) {
       console.error("Failed to fetch thread state", err);
@@ -329,6 +449,32 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
     if (threads.filter(t => t.status === 'active').length >= 3) {
       alert("Maximum 3 active threads allowed.");
       return;
+    }
+
+    let resolvedBrandProfile: any | undefined;
+    let resolvedBrandProfileId: number | undefined;
+    let autoBrandProfile = false;
+
+    if (input.brand_mode === 'auto') {
+      autoBrandProfile = true;
+    } else if (input.brand_mode === 'saved') {
+      if (!input.brand_profile_id) {
+        alert("Please select a saved brand profile.");
+        return;
+      }
+      resolvedBrandProfileId = input.brand_profile_id;
+    } else if (input.brand_mode === 'custom') {
+      try {
+        const parsed = parseBrandProfileJson(input.brand_profile_json || '');
+        if (!parsed || typeof parsed !== 'object') {
+          alert("Brand profile JSON must be an object.");
+          return;
+        }
+        resolvedBrandProfile = parsed;
+      } catch (e: any) {
+        alert(e?.message || "Invalid JSON");
+        return;
+      }
     }
     
     setLoading(true);
@@ -358,8 +504,16 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
         language: input.language,
         model_provider: input.model_provider,
         app_type: input.app_type,
-        auto_generate_images: input.auto_generate_images
+        auto_generate_images: input.auto_generate_images,
+        auto_brand_profile: autoBrandProfile
       };
+
+      if (resolvedBrandProfileId) {
+        payload.brand_profile_id = resolvedBrandProfileId;
+      }
+      if (resolvedBrandProfile) {
+        payload.brand_profile = resolvedBrandProfile;
+      }
 
       if (input.app_type === 'linkedin') {
           payload.linkedin_competitors = input.linkedin_competitors ? input.linkedin_competitors.split(',').map(s => s.trim()) : [];
@@ -388,11 +542,10 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
               final_article: editedArticle
           });
           setInterrupt(null); 
-          
-          // Restart polling if stopped
-          if (!pollIntervalRef.current && isActive && isDocVisible) {
+
+          if (isActive && isDocVisible) {
             fetchThreadState(activeThreadId);
-            pollIntervalRef.current = setInterval(() => fetchThreadState(activeThreadId), 3000);
+            startStateStream(activeThreadId);
           }
       } catch (err) {
           console.error("Failed to resume", err);
@@ -597,6 +750,99 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
                     <option value="google">Google Gemini</option>
                     <option value="openai">OpenAI</option>
                   </select>
+                </div>
+
+                <div className="p-4 bg-gray-50 rounded-lg border border-gray-200 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <label className="block text-sm font-medium text-gray-700">Brand Tone</label>
+                    <button
+                      type="button"
+                      onClick={fetchBrandProfiles}
+                      disabled={brandProfilesLoading}
+                      className="text-xs px-2 py-1 rounded border bg-white hover:bg-gray-50 disabled:opacity-60"
+                    >
+                      {brandProfilesLoading ? 'Refreshing...' : 'Refresh'}
+                    </button>
+                  </div>
+
+                  <select
+                    value={input.brand_mode}
+                    onChange={(e) => {
+                      const mode = e.target.value as WorkflowInput['brand_mode'];
+                      setInput(prev => ({
+                        ...prev,
+                        brand_mode: mode,
+                        brand_profile_id: mode === 'saved' ? prev.brand_profile_id : null
+                      }));
+                    }}
+                    className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 outline-none"
+                  >
+                    <option value="default">Use Default Brand Tone</option>
+                    <option value="auto">Auto Analyze Brand Tone (AI)</option>
+                    <option value="saved">Use Saved Brand Profile</option>
+                    <option value="custom">Import Brand Profile JSON</option>
+                  </select>
+
+                  {input.brand_mode === 'auto' && (
+                    <div className="text-xs text-gray-600">
+                      Brand tone will be analyzed from product name and keyword.
+                    </div>
+                  )}
+
+                  {input.brand_mode === 'saved' && (
+                    <div className="space-y-2">
+                      <label className="block text-xs font-medium text-gray-600">Saved Profiles</label>
+                      <select
+                        value={input.brand_profile_id ?? ''}
+                        onChange={(e) => {
+                          const v = e.target.value ? Number(e.target.value) : null;
+                          setInput(prev => ({ ...prev, brand_profile_id: v }));
+                        }}
+                        className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 outline-none"
+                      >
+                        <option value="">Select a brand profile...</option>
+                        {brandProfiles.map(p => (
+                          <option key={p.id} value={p.id}>{p.name}</option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  {input.brand_mode === 'custom' && (
+                    <div className="space-y-3">
+                      <div>
+                        <label className="block text-xs font-medium text-gray-600 mb-1">Brand Profile Name</label>
+                        <input
+                          type="text"
+                          value={input.brand_profile_name || ''}
+                          onChange={(e) => setInput(prev => ({ ...prev, brand_profile_name: e.target.value }))}
+                          className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 outline-none text-sm"
+                          placeholder="e.g. Brand Tone v1"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-gray-600 mb-1">Brand Profile JSON</label>
+                        <textarea
+                          value={input.brand_profile_json || ''}
+                          onChange={(e) => setInput(prev => ({ ...prev, brand_profile_json: e.target.value }))}
+                          rows={6}
+                          spellCheck={false}
+                          placeholder='{"brand_name":"...","positioning":"..."}'
+                          className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 outline-none text-sm font-mono"
+                        />
+                      </div>
+                      <div className="flex items-center justify-end">
+                        <button
+                          type="button"
+                          onClick={handleSaveBrandProfile}
+                          disabled={brandProfileSaving}
+                          className="px-3 py-2 rounded-lg text-white bg-gray-900 hover:bg-gray-800 disabled:opacity-60 text-sm font-medium"
+                        >
+                          {brandProfileSaving ? 'Saving...' : 'Save to Brand Library'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <div>
