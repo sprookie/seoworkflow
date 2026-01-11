@@ -122,6 +122,7 @@ interface WorkflowInput {
   target_audience_persona?: string;
   // Image Generation
   auto_generate_images: boolean;
+  reduce_ai_rate: boolean;
   // Brand Tone
   brand_mode: 'default' | 'auto' | 'saved' | 'custom';
   brand_profile_id?: number | null;
@@ -164,6 +165,7 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
     linkedin_competitors: '',
     target_audience_persona: 'Professional Gardeners, Agriculture Tech Enthusiasts',
     auto_generate_images: false,
+    reduce_ai_rate: true,
     brand_mode: 'default',
     brand_profile_id: null,
     brand_profile_name: '',
@@ -194,6 +196,29 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
   const [brandProfiles, setBrandProfiles] = useState<BrandProfileItem[]>([]);
   const [brandProfilesLoading, setBrandProfilesLoading] = useState(false);
   const [brandProfileSaving, setBrandProfileSaving] = useState(false);
+  const cacheTtlMs = 10 * 60 * 1000;
+
+  // Load cache on mount
+  useEffect(() => {
+    try {
+      const cachedThreads = localStorage.getItem('seo_workflow_threads');
+      if (cachedThreads) {
+        const parsed = JSON.parse(cachedThreads);
+        if (Array.isArray(parsed)) {
+          setThreads(parsed);
+          if (!activeThreadId && parsed.length > 0 && parsed[0]?.thread_id) {
+            setActiveThreadId(parsed[0].thread_id);
+          }
+        }
+      }
+      const cachedProfiles = localStorage.getItem('seo_workflow_brand_profiles');
+      if (cachedProfiles) {
+        setBrandProfiles(JSON.parse(cachedProfiles));
+      }
+    } catch (e) {
+      console.error("Failed to load cache", e);
+    }
+  }, []);
 
   // Helper to get image URL with token
   const getImageUrl = (path: string) => {
@@ -254,9 +279,19 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
 
   useEffect(() => {
     if (!isActive || !isDocVisible || hasFetchedThreadsRef.current) return;
+    try {
+      const ts = Number(localStorage.getItem('seo_workflow_threads_ts') || 0);
+      const fresh = Boolean(ts) && Date.now() - ts < cacheTtlMs;
+      const cached = localStorage.getItem('seo_workflow_threads');
+      if (fresh && cached) {
+        hasFetchedThreadsRef.current = true;
+        return;
+      }
+    } catch {
+    }
     hasFetchedThreadsRef.current = true;
     fetchThreads();
-  }, [isActive, isDocVisible]);
+  }, [isActive, isDocVisible, token]);
 
   useEffect(() => {
     if (activeThreadId && activeThreadId !== 'new') {
@@ -270,6 +305,13 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
 
   useEffect(() => {
     if (activeThreadId !== 'new') return;
+    try {
+      const ts = Number(localStorage.getItem('seo_workflow_brand_profiles_ts') || 0);
+      const fresh = Boolean(ts) && Date.now() - ts < cacheTtlMs;
+      const cached = localStorage.getItem('seo_workflow_brand_profiles');
+      if (fresh && cached) return;
+    } catch {
+    }
     fetchBrandProfiles();
   }, [activeThreadId, token]);
 
@@ -278,7 +320,10 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
     setBrandProfilesLoading(true);
     try {
       const res = await axios.get('/api/images/api/brand-profiles');
-      setBrandProfiles(Array.isArray(res.data) ? res.data : []);
+      const data = Array.isArray(res.data) ? res.data : [];
+      setBrandProfiles(data);
+      localStorage.setItem('seo_workflow_brand_profiles', JSON.stringify(data));
+      localStorage.setItem('seo_workflow_brand_profiles_ts', String(Date.now()));
     } catch (err) {
       console.error("Failed to fetch brand profiles", err);
     } finally {
@@ -426,9 +471,12 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
   const fetchThreads = async () => {
     try {
       const res = await axios.get('/api/images/api/threads');
-      setThreads(res.data);
-      if (res.data.length > 0 && !activeThreadId) {
-        setActiveThreadId(res.data[0].thread_id);
+      const data = Array.isArray(res.data) ? res.data : [];
+      setThreads(data);
+      localStorage.setItem('seo_workflow_threads', JSON.stringify(data));
+      localStorage.setItem('seo_workflow_threads_ts', String(Date.now()));
+      if (data.length > 0 && !activeThreadId) {
+        setActiveThreadId(data[0].thread_id);
       }
     } catch (err) {
       console.error("Failed to fetch threads", err);
@@ -505,6 +553,7 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
         model_provider: input.model_provider,
         app_type: input.app_type,
         auto_generate_images: input.auto_generate_images,
+        reduce_ai_rate: input.reduce_ai_rate,
         auto_brand_profile: autoBrandProfile
       };
 
@@ -578,7 +627,7 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
     }
   };
 
-  return (
+  return isActive ? (
     <div className="max-w-7xl mx-auto min-h-screen flex flex-col pb-20">
       <div className="mb-6 flex justify-between items-center pt-6 sticky top-0 bg-white/90 backdrop-blur-sm z-10 px-4 py-4 border-b border-transparent">
         <div>
@@ -860,6 +909,21 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
                   </label>
                 </div>
 
+                <div>
+                  <label className="flex items-center gap-2 cursor-pointer p-3 border rounded-lg hover:bg-gray-50 transition-colors">
+                    <input
+                      type="checkbox"
+                      checked={input.reduce_ai_rate}
+                      onChange={(e) => setInput({ ...input, reduce_ai_rate: e.target.checked })}
+                      className="w-4 h-4 text-blue-600 rounded focus:ring-blue-500"
+                    />
+                    <div>
+                      <span className="block text-sm font-medium text-gray-800">Reduce AI Rate</span>
+                      <span className="block text-xs text-gray-500">Deep rewrite the final draft to lower AI detection</span>
+                    </div>
+                  </label>
+                </div>
+
                 <button
                   onClick={handleCreateThread}
                   disabled={loading}
@@ -1129,7 +1193,7 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
         </div>
       </div>
     </div>
-  );
+  ) : null;
 };
 
 export default WorkflowPage;

@@ -40,6 +40,7 @@ const AppContent: React.FC = () => {
 
   const isWorkflowActive = location.pathname === '/';
   const isImageStudioActive = location.pathname === '/image-studio';
+  const isSettingsActive = location.pathname === '/settings';
 
   return (
     <div className="flex h-screen bg-gray-100">
@@ -94,10 +95,13 @@ const AppContent: React.FC = () => {
         <div style={{ display: isImageStudioActive ? 'block' : 'none' }}>
           <ImageStudioPage isActive={isImageStudioActive} />
         </div>
+        <div style={{ display: isSettingsActive ? 'block' : 'none' }}>
+          <SettingsPage />
+        </div>
         <Routes>
           <Route path="/" element={<></>} />
           <Route path="/image-studio" element={<></>} />
-          <Route path="/settings" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
+          <Route path="/settings" element={<></>} />
           <Route path="/settings/callback/linkedin" element={<ProtectedRoute><AuthCallbackPage platform="linkedin" /></ProtectedRoute>} />
           <Route path="/settings/callback/instagram" element={<ProtectedRoute><AuthCallbackPage platform="instagram" /></ProtectedRoute>} />
           <Route path="*" element={<Navigate to="/" />} />

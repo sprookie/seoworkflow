@@ -115,7 +115,7 @@ const ImageStudioPage: React.FC<ImageStudioPageProps> = ({ isActive }) => {
   // Removed duplicate definition
   // const getImageUrl = (path: string) => { ... } is already defined above
 
-  return (
+  return isActive ? (
     <div className="max-w-7xl mx-auto h-[calc(100vh-8rem)] flex flex-col">
       <div className="mb-6 flex justify-between items-end">
         <div>
@@ -249,7 +249,7 @@ const ImageStudioPage: React.FC<ImageStudioPageProps> = ({ isActive }) => {
 
       </div>
     </div>
-  );
+  ) : null;
 };
 
 export default ImageStudioPage;

@@ -1,6 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
-import { Linkedin, Instagram, CheckCircle } from 'lucide-react';
+import { Linkedin, Instagram, CheckCircle, Trash2, FileText } from 'lucide-react';
 
 interface Connection {
   platform: string;
@@ -8,24 +8,125 @@ interface Connection {
   account_name?: string;
 }
 
+interface BrandProfileItem {
+  id: number;
+  name: string;
+  created_at: string;
+}
+
 const SettingsPage: React.FC = () => {
   const [connections, setConnections] = useState<Connection[]>([]);
+  const [brandProfiles, setBrandProfiles] = useState<BrandProfileItem[]>([]);
   const [loading, setLoading] = useState(false);
+  const initializedRef = useRef(false);
 
   const [notionKey, setNotionKey] = useState('');
   const [notionPageId, setNotionPageId] = useState('');
   const [showNotionForm, setShowNotionForm] = useState(false);
 
+  const [brandProfileName, setBrandProfileName] = useState('');
+  const [brandProfileJson, setBrandProfileJson] = useState('');
+  const [brandProfileSaving, setBrandProfileSaving] = useState(false);
+
   useEffect(() => {
-    fetchConnections();
+    if (initializedRef.current) return;
+    initializedRef.current = true;
+
+    const ttlMs = 10 * 60 * 1000;
+    const now = Date.now();
+    let connectionsFresh = false;
+    let profilesFresh = false;
+
+    try {
+      const cachedConnections = localStorage.getItem('settings_social_connections');
+      if (cachedConnections) setConnections(JSON.parse(cachedConnections));
+      const connectionsTs = Number(localStorage.getItem('settings_social_connections_ts') || 0);
+      connectionsFresh = Boolean(connectionsTs) && now - connectionsTs < ttlMs;
+
+      const cachedProfiles = localStorage.getItem('settings_brand_profiles');
+      if (cachedProfiles) setBrandProfiles(JSON.parse(cachedProfiles));
+      const profilesTs = Number(localStorage.getItem('settings_brand_profiles_ts') || 0);
+      profilesFresh = Boolean(profilesTs) && now - profilesTs < ttlMs;
+    } catch {
+    }
+
+    if (!connectionsFresh) fetchConnections();
+    if (!profilesFresh) fetchBrandProfiles();
   }, []);
 
   const fetchConnections = async () => {
     try {
       const res = await axios.get('/api/images/api/social/connections');
-      setConnections(res.data);
+      const data = Array.isArray(res.data) ? res.data : [];
+      setConnections(data);
+      localStorage.setItem('settings_social_connections', JSON.stringify(data));
+      localStorage.setItem('settings_social_connections_ts', String(Date.now()));
     } catch (err) {
       console.error("Failed to fetch connections", err);
+    }
+  };
+
+  const fetchBrandProfiles = async () => {
+    try {
+      const res = await axios.get('/api/images/api/brand-profiles');
+      const data = Array.isArray(res.data) ? res.data : [];
+      setBrandProfiles(data);
+      localStorage.setItem('settings_brand_profiles', JSON.stringify(data));
+      localStorage.setItem('settings_brand_profiles_ts', String(Date.now()));
+    } catch (err) {
+      console.error("Failed to fetch brand profiles", err);
+    }
+  };
+
+  const handleDeleteBrandProfile = async (id: number) => {
+    if (!confirm("Are you sure you want to delete this brand profile?")) return;
+    try {
+      await axios.delete(`/api/images/api/brand-profiles/${id}`);
+      const next = brandProfiles.filter(p => p.id !== id);
+      setBrandProfiles(next);
+      localStorage.setItem('settings_brand_profiles', JSON.stringify(next));
+    } catch (err) {
+      console.error("Failed to delete brand profile", err);
+      alert("Failed to delete brand profile");
+    }
+  };
+
+  const parseBrandProfileJson = (raw: string) => {
+    const trimmed = (raw || '').trim();
+    if (!trimmed) return null;
+    return JSON.parse(trimmed);
+  };
+
+  const handleCreateBrandProfile = async () => {
+    const name = (brandProfileName || '').trim();
+    if (!name) {
+      alert("Please enter a brand profile name.");
+      return;
+    }
+
+    let profile: any;
+    try {
+      profile = parseBrandProfileJson(brandProfileJson);
+    } catch (e: any) {
+      alert(e?.message || "Invalid JSON");
+      return;
+    }
+    if (!profile || typeof profile !== 'object') {
+      alert("Brand profile JSON must be an object.");
+      return;
+    }
+
+    setBrandProfileSaving(true);
+    try {
+      await axios.post('/api/images/api/brand-profiles', { name, profile });
+      setBrandProfileName('');
+      setBrandProfileJson('');
+      await fetchBrandProfiles();
+    } catch (err: any) {
+      console.error("Failed to create brand profile", err);
+      alert(err.response?.data?.detail || err.message || "Failed to create brand profile");
+    } finally {
+      setBrandProfileSaving(false);
     }
   };
 
@@ -82,6 +183,92 @@ const SettingsPage: React.FC = () => {
     <div className="max-w-4xl mx-auto">
       <h1 className="text-3xl font-bold text-gray-800 mb-2">Settings</h1>
       <p className="text-gray-500 mb-8">Manage your social media integrations and preferences.</p>
+
+      <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden mb-8">
+        <div className="p-6 border-b bg-gray-50">
+          <h2 className="text-lg font-semibold text-gray-800">Brand Profiles</h2>
+          <p className="text-sm text-gray-500">Manage your saved brand tones and profiles.</p>
+        </div>
+        <div className="p-6">
+          <div className="p-4 bg-gray-50 rounded-lg border border-gray-200 space-y-3 mb-6">
+            <div className="flex items-center justify-between">
+              <div className="text-sm font-medium text-gray-700">Add Brand Profile</div>
+              <button
+                type="button"
+                onClick={fetchBrandProfiles}
+                className="text-xs px-2 py-1 rounded border bg-white hover:bg-gray-50"
+              >
+                Refresh
+              </button>
+            </div>
+            <div className="space-y-2">
+              <label className="block text-xs font-medium text-gray-600">Brand Profile Name</label>
+              <input
+                type="text"
+                value={brandProfileName}
+                onChange={(e) => setBrandProfileName(e.target.value)}
+                className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 outline-none text-sm"
+                placeholder="e.g. Brand Tone v1"
+              />
+            </div>
+            <div className="space-y-2">
+              <label className="block text-xs font-medium text-gray-600">Brand Profile JSON</label>
+              <textarea
+                value={brandProfileJson}
+                onChange={(e) => setBrandProfileJson(e.target.value)}
+                rows={8}
+                spellCheck={false}
+                className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 outline-none text-sm font-mono"
+                placeholder='{"brand_name":"...","positioning":"..."}'
+              />
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={handleCreateBrandProfile}
+                disabled={brandProfileSaving}
+                className="px-3 py-2 rounded-lg text-white bg-gray-900 hover:bg-gray-800 disabled:opacity-60 text-sm font-medium"
+              >
+                {brandProfileSaving ? 'Saving...' : 'Save to Brand Library'}
+              </button>
+            </div>
+          </div>
+
+          {brandProfiles.length === 0 ? (
+            <div className="text-center py-8 text-gray-500">
+              <div className="mx-auto h-12 w-12 text-gray-300 mb-3 flex items-center justify-center">
+                <FileText size={48} />
+              </div>
+              <p>No brand profiles saved yet.</p>
+            </div>
+          ) : (
+            <div className="grid gap-4">
+              {brandProfiles.map((profile) => (
+                <div key={profile.id} className="flex items-center justify-between p-4 border rounded-lg hover:bg-gray-50 transition-colors">
+                  <div className="flex items-center gap-4">
+                    <div className="w-10 h-10 bg-indigo-100 rounded-lg flex items-center justify-center text-indigo-600">
+                      <FileText size={20} />
+                    </div>
+                    <div>
+                      <h3 className="font-medium text-gray-900">{profile.name}</h3>
+                      <p className="text-xs text-gray-500">
+                        Created: {profile.created_at ? new Date(profile.created_at).toLocaleDateString() : 'Unknown'}
+                      </p>
+                    </div>
+                  </div>
+                  <button 
+                    onClick={() => handleDeleteBrandProfile(profile.id)}
+                    className="p-2 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-full transition-colors"
+                    title="Delete Profile"
+                  >
+                    <Trash2 size={18} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
 
       <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
         <div className="p-6 border-b bg-gray-50">

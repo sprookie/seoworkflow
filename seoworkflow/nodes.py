@@ -479,6 +479,9 @@ async def n9_self_check_and_optimize(state: BlogState, runtime) -> BlogState:
     client = await _get_client(runtime)
     provider = state.get("model_provider")
     app_type = state.get("app_type", "seo_blog")
+    reduce_ai_rate = state.get("reduce_ai_rate")
+    if reduce_ai_rate is None:
+        reduce_ai_rate = True
     
     lang_pref = (state.get("language") or "").lower()
     use_zh = "zh" in lang_pref
@@ -515,16 +518,17 @@ async def n9_self_check_and_optimize(state: BlogState, runtime) -> BlogState:
             [{"role": "user", "content": f"{ARTICLE_OPTIMIZATION_PROMPT}\n\n{lang_inst}\n\nInput Data:\n{json.dumps(data_optimize, ensure_ascii=False, default=str)}"}],
             provider=_resolve_provider(provider, require_reasoning=False)
         )
-        
-        # 2. AI Paraphrasing & Refactoring Module
-        data_paraphrase = {
-            "draft": optimized_draft
-        }
-        
-        final_draft = await client.one_step_chat(
-            [{"role": "user", "content": f"{AI_PARAPHRASING_PROMPT}\n\n{lang_inst}\n\nInput Data:\n{json.dumps(data_paraphrase, ensure_ascii=False, default=str)}"}],
-            provider=_resolve_provider(provider, require_reasoning=True)
-        )
+
+        final_draft = optimized_draft
+        if reduce_ai_rate:
+            data_paraphrase = {
+                "draft": optimized_draft
+            }
+
+            final_draft = await client.one_step_chat(
+                [{"role": "user", "content": f"{AI_PARAPHRASING_PROMPT}\n\n{lang_inst}\n\nInput Data:\n{json.dumps(data_paraphrase, ensure_ascii=False, default=str)}"}],
+                provider=_resolve_provider(provider, require_reasoning=True)
+            )
 
     return {
         "draft_v2": final_draft,

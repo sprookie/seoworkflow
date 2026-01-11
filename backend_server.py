@@ -1018,7 +1018,8 @@ async def get_image(
 def linkedin_auth_url():
     client_id = os.getenv("LINKEDIN_CLIENT_ID")
     if not client_id:
-        raise HTTPException(status_code=500, detail="Missing LINKEDIN_CLIENT_ID")
+        # Return 400 so frontend can handle it gracefully as a configuration error
+        raise HTTPException(status_code=400, detail="LinkedIn Client ID not configured in .env")
     redirect_uri = _get_redirect_uri("linkedin")
     # 重新加入 w_member_social 权限
     scope = "w_member_social openid profile email"
@@ -1210,6 +1211,7 @@ class WorkflowStartRequest(BaseModel):
     target_audience_persona: Optional[str] = None
     # Auto Image
     auto_generate_images: bool = False
+    reduce_ai_rate: bool = True
 
 class WorkflowResumeRequest(BaseModel):
     thread_id: str
@@ -1299,6 +1301,7 @@ async def start_workflow(
         "linkedin_competitors": req.linkedin_competitors,
         "target_audience_persona": req.target_audience_persona,
         "auto_generate_images": req.auto_generate_images,
+        "reduce_ai_rate": req.reduce_ai_rate,
         # "social_tokens": social_tokens # REMOVED
     }
     
