@@ -42,6 +42,7 @@ def generate_image(
     api_key: str,
     image_paths: Optional[List[str]] = None, 
     model_name: str = DEFAULT_MODEL_NAME,
+    aspect_ratio: Optional[str] = None,
     output_prefix: str = "gen"
 ) -> List[str]:
     """
@@ -97,8 +98,11 @@ def generate_image(
 
     payload = {
         "model": model_name,
-        "messages": messages
+        "messages": messages,
+        "modalities": ["image", "text"]
     }
+    if aspect_ratio:
+        payload["image_config"] = {"aspect_ratio": aspect_ratio}
     
     try:
         response = requests.post(

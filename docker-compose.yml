@@ -2,7 +2,6 @@ version: '3.8'
 
 services:
   backend:
-    user: "${UID:-1000}:${GID:-1000}"
     build:
       context: .
       dockerfile: Dockerfile.backend
@@ -13,10 +12,13 @@ services:
       - .env
     environment:
       - POSTGRES_URI=postgresql+psycopg://postgres:postgres@postgres:5432/seoworkflow
+      - PYTHONDONTWRITEBYTECODE=1
     volumes:
       - .:/app
       - /app/.venv
       - /app/__pycache__
+      - ./generated_images:/app/generated_images
+      - ./uploaded_images:/app/uploaded_images
     restart: unless-stopped
 
   frontend:

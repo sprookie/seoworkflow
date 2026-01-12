@@ -113,6 +113,7 @@ const MarkdownEditor: React.FC<{
 interface WorkflowInput {
   product_name: string;
   main_keyword: string;
+  target_url: string;
   country: string;
   language: string;
   app_type: 'seo_blog' | 'linkedin';
@@ -153,11 +154,23 @@ type BrandProfileItem = {
 
 const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
   const { token } = useAuth();
+  const languageOptions = [
+    { value: 'en', label: 'English' },
+    { value: 'zh', label: '中文' },
+    { value: 'ja', label: '日本語' },
+    { value: 'ko', label: '한국어' },
+    { value: 'es', label: 'Español' },
+    { value: 'fr', label: 'Français' },
+    { value: 'de', label: 'Deutsch' },
+    { value: 'it', label: 'Italiano' },
+    { value: 'pt', label: 'Português' }
+  ] as const;
   const [threads, setThreads] = useState<Thread[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [input, setInput] = useState<WorkflowInput>({
     product_name: 'Yieryi',
     main_keyword: 'Smart Soil Tester',
+    target_url: '',
     country: 'US',
     language: 'en',
     app_type: 'seo_blog',
@@ -166,7 +179,7 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
     target_audience_persona: 'Professional Gardeners, Agriculture Tech Enthusiasts',
     auto_generate_images: false,
     reduce_ai_rate: true,
-    brand_mode: 'default',
+    brand_mode: 'auto',
     brand_profile_id: null,
     brand_profile_name: '',
     brand_profile_json: ''
@@ -574,6 +587,9 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
         auto_brand_profile: autoBrandProfile
       };
 
+      const targetUrl = (input.target_url || '').trim();
+      if (targetUrl) payload.target_url = targetUrl;
+
       if (resolvedBrandProfileId) {
         payload.brand_profile_id = resolvedBrandProfileId;
       }
@@ -785,6 +801,19 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
                     className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 outline-none"
                   />
                 </div>
+
+                {input.app_type === 'seo_blog' && (
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">Target URL (Optional)</label>
+                    <input
+                      type="url"
+                      value={input.target_url}
+                      onChange={(e) => setInput({ ...input, target_url: e.target.value })}
+                      placeholder="https://example.com/product-page"
+                      className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 outline-none"
+                    />
+                  </div>
+                )}
                 <div className="grid grid-cols-2 gap-4">
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-1">Country</label>
@@ -801,7 +830,13 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
                       value={input.language}
                       onChange={(e) => setInput({...input, language: e.target.value})}
                       className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 outline-none"
-                    />
+                    >
+                      {languageOptions.map(opt => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
                   </div>
                 </div>
 
@@ -812,7 +847,7 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
                     onChange={(e) => setInput({...input, model_provider: e.target.value as any})}
                     className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 outline-none"
                   >
-                    <option value="deepseek">DeepSeek</option>
+                    <option value="deepseek">DeepSeek(thinking)</option>
                     <option value="google">Google Gemini</option>
                     <option value="openai">OpenAI</option>
                   </select>

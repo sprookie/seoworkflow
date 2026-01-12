@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
-import { Upload, Image as ImageIcon, Wand2, Download, X, Loader2 } from 'lucide-react';
+import { Upload, Image as ImageIcon, Wand2, Download, X, Loader2, Trash2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
 type ImageStudioPageProps = {
@@ -10,21 +10,76 @@ type ImageStudioPageProps = {
 const ImageStudioPage: React.FC<ImageStudioPageProps> = ({ isActive }) => {
   const { token } = useAuth();
   const [prompt, setPrompt] = useState('');
+  const aspectRatioOptions = ['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9'] as const;
+  const [aspectRatio, setAspectRatio] = useState<(typeof aspectRatioOptions)[number]>('1:1');
   const [selectedImage, setSelectedImage] = useState<string | null>(null);
   const [generatedImages, setGeneratedImages] = useState<string[]>([]);
   const [imageVersions, setImageVersions] = useState<Record<string, number>>({});
   const [generating, setGenerating] = useState(false);
   const [uploadedFiles, setUploadedFiles] = useState<string[]>([]);
   const hasFetchedGalleryRef = useRef(false);
+  const promptRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const promptPresets = [
+    {
+      id: 'compose',
+      title: '图片合成',
+      template:
+        'Create a new image by combining the elements from the provided images. Take\n' +
+        'the [element from image 1] and place it with/on the [element from image 2].\n' +
+        'The final image should be a [description of the final scene].',
+    },
+    {
+      id: 'inpaint',
+      title: '局部修改重绘',
+      template:
+        'Using the provided image, change only the [specific element] to [new\n' +
+        'element/description]. Keep everything else in the image exactly the same,\n' +
+        'preserving the original style, lighting, and composition.',
+    },
+    {
+      id: 'product_scene',
+      title: '配件图生成产品场景图',
+      template:
+        'Using the provided image, this provided image is a [product type]. Please provide a suitable application scenario image for it.',
+    },
+  ] as const;
 
   useEffect(() => {
     if (!isActive || hasFetchedGalleryRef.current) return;
     hasFetchedGalleryRef.current = true;
+    try {
+      const cached = localStorage.getItem('image_studio_gallery');
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed)) {
+          setGeneratedImages(getUniqueImagesByFilename(parsed));
+        }
+      }
+    } catch {}
     fetchGallery();
   }, [isActive]);
 
+  const getImageFilename = (path: string) => {
+    const tail = (path || '').split(/[\\/]/).pop() || '';
+    return tail.split('?')[0].split('#')[0];
+  };
+
+  const getUniqueImagesByFilename = (paths: string[]) => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const p of paths) {
+      const name = getImageFilename(p);
+      if (!name) continue;
+      if (seen.has(name)) continue;
+      seen.add(name);
+      out.push(p);
+    }
+    return out;
+  };
+
   const getImageUrl = (path: string) => {
-    const filename = path.split(/[\\/]/).pop();
+    const filename = getImageFilename(path);
     if (!filename) return '';
     const qs = new URLSearchParams();
     const version = imageVersions[path];
@@ -37,17 +92,59 @@ const ImageStudioPage: React.FC<ImageStudioPageProps> = ({ isActive }) => {
   const fetchGallery = async () => {
     try {
       const res = await axios.get('/api/images/api/gallery');
-      const seen = new Set<string>();
-      const unique: string[] = [];
-      for (const p of res.data as string[]) {
-        if (!seen.has(p)) {
-          seen.add(p);
-          unique.push(p);
-        }
+      const data = Array.isArray(res.data) ? (res.data as string[]) : null;
+      if (data) {
+        const unique = getUniqueImagesByFilename(data);
+        setGeneratedImages(unique);
+        try {
+          localStorage.setItem('image_studio_gallery', JSON.stringify(unique));
+        } catch {}
+        return;
       }
-      setGeneratedImages(unique);
+      try {
+        const cached = localStorage.getItem('image_studio_gallery');
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          if (Array.isArray(parsed)) {
+            setGeneratedImages(getUniqueImagesByFilename(parsed));
+          }
+        }
+      } catch {}
     } catch (err) {
       console.error("Failed to fetch gallery", err);
+      try {
+        const cached = localStorage.getItem('image_studio_gallery');
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          if (Array.isArray(parsed)) {
+            setGeneratedImages(getUniqueImagesByFilename(parsed));
+          }
+        }
+      } catch {}
+    }
+  };
+
+  const handleDeleteImage = async (imgPath: string) => {
+    const filename = getImageFilename(imgPath);
+    if (!filename) return;
+    if (!confirm("Are you sure you want to delete this image?")) return;
+    try {
+      await axios.delete('/api/images/delete', { params: { filename } });
+      setGeneratedImages(prev => {
+        const next = prev.filter(p => getImageFilename(p) !== filename);
+        try {
+          localStorage.setItem('image_studio_gallery', JSON.stringify(getUniqueImagesByFilename(next)));
+        } catch {}
+        return next;
+      });
+      setUploadedFiles(prev => prev.filter(p => getImageFilename(p) !== filename));
+      if (selectedImage && getImageFilename(selectedImage) === filename) {
+        setSelectedImage(null);
+      }
+      await fetchGallery();
+    } catch (err: any) {
+      console.error("Failed to delete image", err);
+      alert(err.response?.data?.detail || err.message || "Failed to delete image");
     }
   };
 
@@ -62,7 +159,7 @@ const ImageStudioPage: React.FC<ImageStudioPageProps> = ({ isActive }) => {
         const headers: Record<string, string> = {};
         if (token) headers.Authorization = `Bearer ${token}`;
         const res = await axios.post('/api/images/upload', formData, { headers });
-        setUploadedFiles(prev => [...prev, res.data.filepath]);
+        setUploadedFiles(prev => getUniqueImagesByFilename([...prev, res.data.filepath]));
       } catch (err: any) {
         console.error("Upload failed", err);
         alert(err.response?.data?.detail || err.message || "Upload failed");
@@ -84,7 +181,8 @@ const ImageStudioPage: React.FC<ImageStudioPageProps> = ({ isActive }) => {
       const res = await axios.post('/api/images/generate', {
         prompt,
         input_images: inputs,
-        model_name: "google/gemini-3-pro-image-preview"
+        model_name: "google/gemini-3-pro-image-preview",
+        aspect_ratio: aspectRatio
       });
 
       const newImages = res.data.images;
@@ -97,10 +195,10 @@ const ImageStudioPage: React.FC<ImageStudioPageProps> = ({ isActive }) => {
         }
         return next;
       });
-      setGeneratedImages(prev => {
-        const merged = [...newImages, ...prev];
-        return Array.from(new Set(merged));
-      });
+        setGeneratedImages(prev => {
+          const merged = [...newImages, ...prev];
+          return getUniqueImagesByFilename(merged);
+        });
       
       // Clear inputs? Maybe keep them for iteration
     } catch (err: any) {
@@ -156,11 +254,56 @@ const ImageStudioPage: React.FC<ImageStudioPageProps> = ({ isActive }) => {
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-2">Prompt</label>
               <textarea
+                ref={promptRef}
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
                 placeholder="Describe your image or edits..."
                 className="w-full h-32 px-4 py-3 border rounded-lg focus:ring-2 focus:ring-purple-500 outline-none resize-none"
               />
+            </div>
+
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-2">Aspect Ratio</label>
+              <select
+                value={aspectRatio}
+                onChange={(e) => setAspectRatio(e.target.value as (typeof aspectRatioOptions)[number])}
+                className="w-full px-4 py-3 border rounded-lg focus:ring-2 focus:ring-purple-500 outline-none bg-white"
+              >
+                {aspectRatioOptions.map((r) => (
+                  <option key={r} value={r}>
+                    {r}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="p-4 bg-gray-50 rounded-lg border border-gray-200">
+              <div className="flex items-center justify-between mb-3">
+                <div className="text-sm font-medium text-gray-700">预设 Prompt</div>
+                <button
+                  type="button"
+                  onClick={() => setPrompt('')}
+                  className="text-xs px-2 py-1 rounded border bg-white hover:bg-gray-50"
+                >
+                  清空
+                </button>
+              </div>
+              <div className="grid grid-cols-1 gap-2">
+                {promptPresets.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => {
+                      setPrompt(p.template);
+                      requestAnimationFrame(() => promptRef.current?.focus());
+                    }}
+                    className="text-left px-3 py-2 rounded-lg border bg-white hover:bg-purple-50 hover:border-purple-200 transition-colors"
+                  >
+                    <div className="text-sm font-medium text-gray-800">{p.title}</div>
+                    <div className="text-xs text-gray-500 mt-0.5 line-clamp-2">{p.template}</div>
+                  </button>
+                ))}
+              </div>
             </div>
 
             {/* Upload */}
@@ -217,7 +360,7 @@ const ImageStudioPage: React.FC<ImageStudioPageProps> = ({ isActive }) => {
             ) : (
               <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
                 {generatedImages.map((img, idx) => (
-                  <div key={idx} className="relative aspect-square bg-gray-50 rounded-lg overflow-hidden border border-gray-100 group">
+                  <div key={getImageFilename(img) || `${img}-${idx}`} className="relative aspect-square bg-gray-50 rounded-lg overflow-hidden border border-gray-100 group">
                     <img 
                       src={getImageUrl(img)}
                       alt={`Gallery ${idx}`}
@@ -239,6 +382,13 @@ const ImageStudioPage: React.FC<ImageStudioPageProps> = ({ isActive }) => {
                       >
                         <Download size={18} />
                       </a>
+                      <button
+                        onClick={() => handleDeleteImage(img)}
+                        className="p-2 bg-white rounded-full text-red-600 hover:bg-red-50 transition-colors"
+                        title="Delete"
+                      >
+                        <Trash2 size={18} />
+                      </button>
                     </div>
                   </div>
                 ))}

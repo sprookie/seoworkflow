@@ -498,6 +498,7 @@ class GenerateRequest(BaseModel):
     prompt: str
     model_name: Optional[str] = "google/gemini-3-pro-image-preview"
     input_images: Optional[List[str]] = []
+    aspect_ratio: Optional[str] = None
 
 class ThreadCreate(BaseModel):
     thread_id: str
@@ -882,34 +883,69 @@ async def generate(
     try:
         # Filter out empty paths
         valid_images = [p for p in request.input_images if p and os.path.exists(p)]
+        allowed_aspect_ratios = {"1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"}
+        if request.aspect_ratio and request.aspect_ratio not in allowed_aspect_ratios:
+            raise HTTPException(status_code=400, detail=f"Invalid aspect_ratio: {request.aspect_ratio}")
         
+        request_prefix = os.path.join(GENERATED_DIR, f"org{current_org.id}_gen_{uuid.uuid4().hex}")
         generated_files = await asyncio.to_thread(
             generate_image,
             prompt=request.prompt,
             api_key=API_KEY,
             image_paths=valid_images,
             model_name=request.model_name,
-            output_prefix=os.path.join(GENERATED_DIR, f"org{current_org.id}_gen") # SaaS: Org Prefix
+            aspect_ratio=request.aspect_ratio,
+            output_prefix=request_prefix
         )
         
         if not generated_files:
             raise HTTPException(status_code=500, detail="Failed to generate images")
-            
-        # Record in DB
-        paths = []
+
+        def _sha256_file(p: str) -> str:
+            h = hashlib.sha256()
+            with open(p, "rb") as f:
+                for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                    h.update(chunk)
+            return h.hexdigest()
+
+        generated_root = os.path.abspath(GENERATED_DIR)
+        seen_hashes: set[str] = set()
+        unique_paths: list[str] = []
         for p in generated_files:
+            if not p:
+                continue
             abs_path = os.path.abspath(p)
-            paths.append(abs_path)
+            if not os.path.exists(abs_path):
+                continue
+            try:
+                digest = _sha256_file(abs_path)
+            except Exception:
+                unique_paths.append(abs_path)
+                continue
+            if digest in seen_hashes:
+                try:
+                    if os.path.commonpath([generated_root, abs_path]) == generated_root:
+                        os.remove(abs_path)
+                except Exception:
+                    pass
+                continue
+            seen_hashes.add(digest)
+            unique_paths.append(abs_path)
+
+        if not unique_paths:
+            raise HTTPException(status_code=500, detail="Failed to generate images")
+
+        for abs_path in unique_paths:
             db_img = Image(
-                filepath=abs_path, 
-                prompt=request.prompt, 
+                filepath=abs_path,
+                prompt=request.prompt,
                 user_id=current_user.id,
-                organization_id=current_org.id # SaaS
+                organization_id=current_org.id,
             )
             db.add(db_img)
         db.commit()
 
-        return {"images": paths}
+        return {"images": unique_paths}
         
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -936,6 +972,7 @@ def get_user_gallery(
     etag_seed = json.dumps(
         {
             "scope": "gallery",
+            "v": 2,
             "org_id": current_org.id,
             "user_id": current_user.id,
             "count": int(count_val or 0),
@@ -952,17 +989,146 @@ def get_user_gallery(
 
     images = q.order_by(Image.created_at.desc()).all()
     response.headers.update(_cache_headers(etag))
-    return [img.filepath for img in images]
+    def _fn(p: Optional[str]) -> str:
+        return os.path.basename(p or "")
+    def _abs(p: Optional[str]) -> Optional[str]:
+        if p and os.path.exists(p):
+            return os.path.abspath(p)
+        name = _fn(p)
+        if not name:
+            return None
+        for c in (os.path.join(UPLOAD_DIR, name), os.path.join(GENERATED_DIR, name)):
+            if os.path.exists(c):
+                return os.path.abspath(c)
+        return None
+    def _sha256_file(p: str) -> Optional[str]:
+        try:
+            h = hashlib.sha256()
+            with open(p, "rb") as f:
+                for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                    h.update(chunk)
+            return h.hexdigest()
+        except Exception:
+            return None
+
+    seen = set()
+    seen_hashes: set[str] = set()
+    out: List[str] = []
+    for img in images:
+        name = _fn(getattr(img, "filepath", None))
+        if not name or name in seen:
+            continue
+        resolved = _abs(getattr(img, "filepath", None))
+        if not resolved:
+            continue
+        digest = _sha256_file(resolved)
+        if digest and digest in seen_hashes:
+            continue
+        out.append(resolved)
+        seen.add(name)
+        if digest:
+            seen_hashes.add(digest)
+    if out:
+        return out
+    fs: List[tuple[float, str]] = []
+    for d in (UPLOAD_DIR, GENERATED_DIR):
+        if not os.path.isdir(d):
+            continue
+        for e in os.scandir(d):
+            if not e.is_file():
+                continue
+            try:
+                m = e.stat().st_mtime
+            except Exception:
+                m = 0.0
+            fs.append((m, os.path.abspath(e.path)))
+    fs.sort(key=lambda x: x[0], reverse=True)
+    seen2 = set()
+    seen2_hashes: set[str] = set()
+    out2: List[str] = []
+    for _, p in fs:
+        n = _fn(p)
+        if n and n not in seen2:
+            digest = _sha256_file(p)
+            if digest and digest in seen2_hashes:
+                continue
+            out2.append(p)
+            seen2.add(n)
+            if digest:
+                seen2_hashes.add(digest)
+    return out2
+
+@app.delete("/delete")
+def delete_image(
+    filename: str,
+    current_user: User = Depends(get_current_user),
+    current_org: Organization = Depends(get_current_org),
+    db: Session = Depends(get_db),
+):
+    if not filename:
+        raise HTTPException(status_code=400, detail="Missing filename")
+    if ".." in filename or "/" in filename or "\\" in filename or filename.startswith("."):
+        raise HTTPException(status_code=400, detail="Invalid filename")
+
+    owned_q = (
+        db.query(Image)
+        .filter(
+            Image.filepath.like(f"%{filename}"),
+            (Image.organization_id == current_org.id)
+            | ((Image.organization_id == None) & (Image.user_id == current_user.id)),
+        )
+    )
+    rows = owned_q.all()
+
+    allowed_paths = [
+        os.path.abspath(os.path.join(UPLOAD_DIR, filename)),
+        os.path.abspath(os.path.join(GENERATED_DIR, filename)),
+    ]
+    file_exists = any(os.path.exists(p) for p in allowed_paths)
+
+    if not rows and not file_exists:
+        raise HTTPException(status_code=404, detail="Image not found")
+
+    if not rows:
+        legacy_ok = (
+            filename.startswith(f"org_{current_org.id}_")
+            or filename.startswith(f"org{current_org.id}_gen")
+            or filename.startswith(f"user_{current_user.id}_")
+            or filename.startswith(f"u{current_user.id}_")
+            or filename.startswith("generated_img_")
+        )
+        if not legacy_ok:
+            raise HTTPException(status_code=403, detail="Not authorized to delete this image")
+
+    deleted_files = 0
+    for p in allowed_paths:
+        if os.path.exists(p):
+            try:
+                os.remove(p)
+                deleted_files += 1
+            except Exception as e:
+                raise HTTPException(status_code=500, detail=f"Failed to delete file: {e}")
+
+    deleted_records = 0
+    for r in rows:
+        db.delete(r)
+        deleted_records += 1
+    if deleted_records:
+        db.commit()
+
+    return {"status": "deleted", "deleted_files": deleted_files, "deleted_records": deleted_records}
 
 @app.get("/image/{filename}")
 async def get_image(
     filename: str, 
     token: Optional[str] = None, # Query param
     authorization: Optional[str] = Header(None), # Header
+    x_org_id: Optional[str] = Header(None, alias="X-Org-ID"),
     db: Session = Depends(get_db)
 ):
     # Authenticate using hybrid method
     current_user = await get_current_user_from_query_or_header(token, authorization, db)
+    current_org = _resolve_current_org_for_user(db, current_user, x_org_id)
     
     # Security check: prevent directory traversal
     if ".." in filename or filename.startswith("/") or filename.startswith("\\"):
@@ -974,10 +1140,15 @@ async def get_image(
     # This is slightly inefficient but safer. Ideally we store relative path or filename in DB.
     # For now, since we modified upload/generate to return absolute paths, we check if filepath ends with filename
     
-    user_image = db.query(Image).filter(
-        Image.user_id == current_user.id,
-        Image.filepath.like(f"%{filename}")
-    ).first()
+    user_image = (
+        db.query(Image)
+        .filter(
+            Image.filepath.like(f"%{filename}"),
+            (Image.organization_id == current_org.id)
+            | ((Image.organization_id == None) & (Image.user_id == current_user.id)),
+        )
+        .first()
+    )
 
     # 2. Legacy/Fallback Check (Weak)
     # If not found in DB (old files), check prefix
@@ -985,6 +1156,8 @@ async def get_image(
     if user_image:
         is_owner = True
     else:
+        if filename.startswith(f"org_{current_org.id}_") or filename.startswith(f"org{current_org.id}_gen"):
+            is_owner = True
         # Fallback for old files: check if filename starts with "user_{id}_" or "u{id}_"
         # This is less secure but needed for backward compatibility if we didn't migrate DB
         if filename.startswith(f"user_{current_user.id}_") or filename.startswith(f"u{current_user.id}_"):
@@ -1197,6 +1370,7 @@ class WorkflowStartRequest(BaseModel):
     thread_id: str
     product_name: str
     main_keyword: str
+    target_url: Optional[str] = None
     country: str
     language: str
     priority: str = "普通"
@@ -1290,6 +1464,7 @@ async def start_workflow(
         "schema_version": 1, # P1-2: Schema Version
         "product_name": req.product_name,
         "main_keyword": req.main_keyword,
+        "target_url": req.target_url,
         "country": req.country,
         "language": req.language,
         "priority": req.priority,
