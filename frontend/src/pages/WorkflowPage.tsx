@@ -221,8 +221,13 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
   }, []);
 
   // Helper to get image URL with token
+  const getImageFilename = (path: string) => {
+    const tail = (path || '').split(/[\\/]/).pop() || '';
+    return tail.split('?')[0].split('#')[0];
+  };
+
   const getImageUrl = (path: string) => {
-    const filename = path.split(/[\\/]/).pop();
+    const filename = getImageFilename(path);
     if (!filename) return '';
     const qs = new URLSearchParams();
     const version = imageVersions[path];
@@ -231,6 +236,18 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
     const query = qs.toString();
     return `/api/images/image/${filename}${query ? `?${query}` : ''}`;
   };
+
+  const getUniqueImagesByFilename = (images: string[]) => {
+    const byName = new Map<string, string>();
+    for (const img of images) {
+      const key = getImageFilename(img).toLowerCase();
+      if (!key) continue;
+      if (!byName.has(key)) byName.set(key, img);
+    }
+    return Array.from(byName.values());
+  };
+
+  const galleryImages = getUniqueImagesByFilename([...(localImages || []), ...((result?.generated_images || []) as string[])]);
 
   const handleImageGenerate = async () => {
     if (!imagePrompt) return;
@@ -1088,7 +1105,7 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
                                <p className="text-sm text-gray-500">Fine-tune generated images or create new ones</p>
                            </div>
                            <span className="text-xs font-mono bg-purple-100 text-purple-700 px-2 py-1 rounded">
-                               {localImages.length + (result?.generated_images?.length || 0)} images
+                               {galleryImages.length} images
                            </span>
                        </div>
                        
@@ -1142,11 +1159,11 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
                            <div className="lg:col-span-2">
                                <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
                                    {/* Combine Workflow Images and Local Images */}
-                                   {Array.from(new Set([...(localImages), ...(result?.generated_images || [])])).map((img, idx) => (
-                                       <div key={idx} className="group relative rounded-lg overflow-hidden border bg-gray-50 aspect-square shadow-sm hover:shadow-md transition-shadow">
+                                   {galleryImages.map((img) => (
+                                       <div key={getImageFilename(img) || img} className="group relative rounded-lg overflow-hidden border bg-gray-50 aspect-square shadow-sm hover:shadow-md transition-shadow">
                                            <img 
                                                src={getImageUrl(img)} 
-                                               alt={`Generated ${idx}`} 
+                                               alt={getImageFilename(img) || 'Generated'} 
                                                className="w-full h-full object-cover"
                                            />
                                            
@@ -1172,7 +1189,7 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
                                        </div>
                                    ))}
                                    
-                                   {Array.from(new Set([...(localImages), ...(result?.generated_images || [])])).length === 0 && (
+                                   {galleryImages.length === 0 && (
                                        <div className="col-span-full py-12 flex flex-col items-center justify-center text-gray-400 border-2 border-dashed rounded-lg">
                                            <ImageIcon size={48} className="mb-4 opacity-20" />
                                            <p>Generated images will appear here</p>
