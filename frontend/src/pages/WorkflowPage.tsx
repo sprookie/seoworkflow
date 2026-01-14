@@ -117,7 +117,7 @@ interface WorkflowInput {
   country: string;
   language: string;
   app_type: 'seo_blog' | 'linkedin';
-  model_provider: 'deepseek' | 'google' | 'openai';
+  model_provider: 'deepseek' | 'google' | 'openai' | 'grok';
   // LinkedIn Specific
   linkedin_competitors?: string; // Comma separated
   target_audience_persona?: string;
@@ -245,7 +245,6 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
     const qs = new URLSearchParams();
     const version = imageVersions[path];
     if (typeof version === 'number') qs.set('v', String(version));
-    if (token) qs.set('token', token);
     const query = qs.toString();
     return `/api/images/image/${filename}${query ? `?${query}` : ''}`;
   };
@@ -444,12 +443,8 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
 
   const startStateStream = (threadId: string) => {
     stopStateStream();
-    if (!token) return;
-
-    const qs = new URLSearchParams({ token });
-    const url = `/api/images/workflow/stream/${encodeURIComponent(threadId)}?${qs.toString()}`;
-
-    const es = new EventSource(url);
+    const url = `/api/images/workflow/stream/${encodeURIComponent(threadId)}`;
+    const es = new EventSource(url, { withCredentials: true });
     eventSourceRef.current = es;
 
     es.addEventListener('state', (evt: MessageEvent) => {
@@ -570,7 +565,8 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
       await axios.post('/api/images/api/threads', {
         thread_id: threadId,
         product_name: input.product_name,
-        app_type: input.app_type
+        app_type: input.app_type,
+        model_provider: input.model_provider
       });
 
       // 2. Start Workflow via Backend (Async, don't await result to avoid blocking UI)
@@ -850,6 +846,7 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
                     <option value="deepseek">DeepSeek(thinking)</option>
                     <option value="google">Google Gemini</option>
                     <option value="openai">OpenAI</option>
+                    <option value="grok">Grok 4.1 Fast</option>
                   </select>
                 </div>
 

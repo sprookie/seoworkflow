@@ -690,10 +690,7 @@ async def n11_publish_and_archive(state: BlogState, runtime) -> BlogState:
     # Logic to determine platforms
     if app_type == "linkedin":
         publish_info["platforms"].append("linkedin")
-        # Optional: Check if user *wants* instagram? 
-        # For now, we assume if it's linkedin type, we try both if available (Backend decides)
-        publish_info["platforms"].append("instagram")
-        logs.append("生成发布请求: LinkedIn / Instagram")
+        logs.append("生成发布请求: LinkedIn")
 
     elif app_type == "seo_blog":
         publish_info["platforms"].append("notion")

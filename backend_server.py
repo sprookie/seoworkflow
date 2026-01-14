@@ -7,6 +7,9 @@ import hashlib
 import uuid
 import requests
 import json
+import time
+import threading
+from collections import defaultdict, deque
 from typing import Any, Dict, List, Optional
 from datetime import datetime, timedelta
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Depends, status, Header, Request, Response
@@ -23,7 +26,7 @@ from cryptography.fernet import Fernet, InvalidToken
 
 import httpx
 from seoworkflow.utils.image_gen import generate_image
-from seoworkflow.utils.social_publisher import publish_to_notion, publish_to_linkedin, publish_to_instagram
+from seoworkflow.utils.social_publisher import publish_to_notion, publish_to_linkedin
 # from seoworkflow.graph import workflow  # Removed: Direct graph usage
 # from langgraph.checkpoint.memory import MemorySaver # Removed: Memory checkpointer
 # from langgraph.types import Command
@@ -253,8 +256,6 @@ def _get_redirect_uri(platform: str) -> str:
     platform = platform.lower()
     if platform == "linkedin":
         return os.getenv("LINKEDIN_REDIRECT_URI", "http://127.0.0.1:5173/settings/callback/linkedin")
-    if platform == "instagram":
-        return os.getenv("INSTAGRAM_REDIRECT_URI", "http://127.0.0.1:5173/settings/callback/instagram")
     raise ValueError(f"Unknown platform: {platform}")
 
 # --- Auth Setup ---
@@ -350,6 +351,55 @@ async def get_current_user(token: str = Depends(oauth2_scheme), db: Session = De
         raise credentials_exception
     return user
 
+AUTH_COOKIE_ACCESS = "sw_access_token"
+
+def _is_secure_request(request: Request) -> bool:
+    xf_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    if xf_proto:
+        return xf_proto == "https"
+    return (request.url.scheme or "").lower() == "https"
+
+def _set_access_cookie(response: Response, request: Request, access_token: str) -> None:
+    response.set_cookie(
+        key=AUTH_COOKIE_ACCESS,
+        value=access_token,
+        max_age=int(ACCESS_TOKEN_EXPIRE_MINUTES * 60),
+        httponly=True,
+        secure=_is_secure_request(request),
+        samesite="lax",
+        path="/",
+    )
+
+def _clear_access_cookie(response: Response) -> None:
+    response.delete_cookie(key=AUTH_COOKIE_ACCESS, path="/")
+
+def _get_client_ip(request: Request) -> str:
+    xff = request.headers.get("x-forwarded-for")
+    if xff:
+        return xff.split(",")[0].strip()
+    if request.client and request.client.host:
+        return request.client.host
+    return "unknown"
+
+class InMemoryRateLimiter:
+    def __init__(self) -> None:
+        self._events: dict[str, deque[float]] = defaultdict(deque)
+        self._lock = threading.Lock()
+
+    def allow(self, key: str, limit: int, window_seconds: int) -> bool:
+        now = time.monotonic()
+        cutoff = now - float(window_seconds)
+        with self._lock:
+            q = self._events[key]
+            while q and q[0] <= cutoff:
+                q.popleft()
+            if len(q) >= limit:
+                return False
+            q.append(now)
+            return True
+
+_rate_limiter = InMemoryRateLimiter()
+
 async def get_current_org(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -404,22 +454,18 @@ async def get_current_org(
         raise HTTPException(status_code=500, detail="Organization context missing")
 
 async def get_current_user_from_query_or_header(
-    token: Optional[str] = None, 
+    request: Request,
     authorization: Optional[str] = None,
     db: Session = Depends(get_db)
 ):
-    # Try header first (FastAPI doesn't parse 'Authorization' header automatically if not using OAuth2PasswordBearer in dependency)
-    # But since we can't easily mix OAuth2PasswordBearer (which raises 401 if missing) with optional query param,
-    # we implement custom logic.
-    
     auth_token = None
     if authorization:
         scheme, _, param = authorization.partition(" ")
         if scheme.lower() == "bearer":
             auth_token = param
-    
-    if not auth_token and token:
-        auth_token = token
+
+    if not auth_token:
+        auth_token = request.cookies.get(AUTH_COOKIE_ACCESS)
         
     if not auth_token:
         raise HTTPException(status_code=401, detail="Not authenticated")
@@ -533,7 +579,10 @@ class BrandProfileOut(BaseModel):
 # --- Routes ---
 
 @app.post("/auth/register")
-def register(user: UserCreate, db: Session = Depends(get_db)):
+def register(user: UserCreate, request: Request, db: Session = Depends(get_db)):
+    ip = _get_client_ip(request)
+    if not _rate_limiter.allow(f"register:ip:{ip}", limit=10, window_seconds=60):
+        raise HTTPException(status_code=429, detail="Too many requests")
     db_user = db.query(User).filter(User.username == user.username).first()
     if db_user:
         raise HTTPException(status_code=400, detail="Username already registered")
@@ -559,27 +608,38 @@ def register(user: UserCreate, db: Session = Depends(get_db)):
     return {"username": db_user.username, "org_id": org.id}
 
 @app.post("/token", response_model=Token)
-async def login_for_access_token(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
+async def login_for_access_token(
+    request: Request,
+    response: Response,
+    form_data: OAuth2PasswordRequestForm = Depends(),
+    db: Session = Depends(get_db),
+):
+    ip = _get_client_ip(request)
+    if not _rate_limiter.allow(f"login:ip:{ip}", limit=20, window_seconds=60):
+        raise HTTPException(status_code=429, detail="Too many requests")
+    if form_data.username and not _rate_limiter.allow(f"login:user:{form_data.username}", limit=10, window_seconds=60):
+        raise HTTPException(status_code=429, detail="Too many requests")
     user = db.query(User).filter(User.username == form_data.username).first()
     if not user or not verify_password(form_data.password, user.hashed_password):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect username or password",
             headers={"WWW-Authenticate": "Bearer"},
-        )
+    )
     access_token = create_access_token(data={"sub": user.username})
     refresh_token = create_refresh_token(data={"sub": user.username})
+    _set_access_cookie(response, request, access_token)
     return {"access_token": access_token, "refresh_token": refresh_token, "token_type": "bearer"}
 
 @app.post("/auth/refresh", response_model=Token)
-async def refresh_token(request: RefreshTokenRequest, db: Session = Depends(get_db)):
+async def refresh_token(payload_req: RefreshTokenRequest, request: Request, response: Response, db: Session = Depends(get_db)):
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Could not validate credentials",
         headers={"WWW-Authenticate": "Bearer"},
     )
     try:
-        payload = jwt.decode(request.refresh_token, SECRET_KEY, algorithms=[ALGORITHM])
+        payload = jwt.decode(payload_req.refresh_token, SECRET_KEY, algorithms=[ALGORITHM])
         username: str = payload.get("sub")
         token_type: str = payload.get("type")
         if username is None or token_type != "refresh":
@@ -594,8 +654,13 @@ async def refresh_token(request: RefreshTokenRequest, db: Session = Depends(get_
     access_token = create_access_token(data={"sub": user.username})
     # Rotate refresh token (optional, but good practice)
     new_refresh_token = create_refresh_token(data={"sub": user.username})
-    
+    _set_access_cookie(response, request, access_token)
     return {"access_token": access_token, "refresh_token": new_refresh_token, "token_type": "bearer"}
+
+@app.post("/auth/logout")
+async def logout(response: Response):
+    _clear_access_cookie(response)
+    return {"status": "ok"}
 
 @app.get("/users/me")
 async def read_users_me(current_user: User = Depends(get_current_user)):
@@ -1121,13 +1186,13 @@ def delete_image(
 @app.get("/image/{filename}")
 async def get_image(
     filename: str, 
-    token: Optional[str] = None, # Query param
+    request: Request,
     authorization: Optional[str] = Header(None), # Header
     x_org_id: Optional[str] = Header(None, alias="X-Org-ID"),
     db: Session = Depends(get_db)
 ):
     # Authenticate using hybrid method
-    current_user = await get_current_user_from_query_or_header(token, authorization, db)
+    current_user = await get_current_user_from_query_or_header(request=request, authorization=authorization, db=db)
     current_org = _resolve_current_org_for_user(db, current_user, x_org_id)
     
     # Security check: prevent directory traversal
@@ -1188,7 +1253,10 @@ async def get_image(
 # --- Social Auth Routes ---
 
 @app.get("/auth/linkedin/url")
-def linkedin_auth_url():
+def linkedin_auth_url(request: Request):
+    ip = _get_client_ip(request)
+    if not _rate_limiter.allow(f"linkedin_url:ip:{ip}", limit=60, window_seconds=60):
+        raise HTTPException(status_code=429, detail="Too many requests")
     client_id = os.getenv("LINKEDIN_CLIENT_ID")
     if not client_id:
         # Return 400 so frontend can handle it gracefully as a configuration error
@@ -1220,7 +1288,15 @@ def linkedin_auth_url():
     return {"url": url}
 
 @app.post("/auth/linkedin/callback")
-async def linkedin_callback(code: str = Form(...), current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+async def linkedin_callback(
+    request: Request,
+    code: str = Form(...),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    ip = _get_client_ip(request)
+    if not _rate_limiter.allow(f"linkedin_callback:ip:{ip}", limit=20, window_seconds=60):
+        raise HTTPException(status_code=429, detail="Too many requests")
     client_id = os.getenv("LINKEDIN_CLIENT_ID")
     client_secret = os.getenv("LINKEDIN_CLIENT_SECRET")
     if not client_id or not client_secret:
@@ -1269,60 +1345,6 @@ async def linkedin_callback(code: str = Form(...), current_user: User = Depends(
     
     return {"status": "connected", "account_name": account_name}
 
-@app.get("/auth/instagram/url")
-def instagram_auth_url():
-    # Using Facebook Login for Instagram Graph API
-    client_id = os.getenv("INSTAGRAM_CLIENT_ID") # Facebook App ID
-    if not client_id:
-        raise HTTPException(status_code=500, detail="Missing INSTAGRAM_CLIENT_ID")
-    redirect_uri = _get_redirect_uri("instagram")
-    scope = "instagram_basic,instagram_content_publish,pages_show_list,pages_read_engagement"
-    state = "random_state_string"
-    params = {
-        "client_id": client_id,
-        "redirect_uri": redirect_uri,
-        "state": state,
-        "scope": scope,
-    }
-    url = f"https://www.facebook.com/v18.0/dialog/oauth?{urlencode(params)}"
-    return {"url": url}
-
-@app.post("/auth/instagram/callback")
-async def instagram_callback(code: str = Form(...), current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    client_id = os.getenv("INSTAGRAM_CLIENT_ID")
-    client_secret = os.getenv("INSTAGRAM_CLIENT_SECRET")
-    if not client_id or not client_secret:
-        raise HTTPException(status_code=500, detail="Missing INSTAGRAM_CLIENT_ID or INSTAGRAM_CLIENT_SECRET")
-    redirect_uri = _get_redirect_uri("instagram")
-    
-    # Exchange code for token
-    token_url = "https://graph.facebook.com/v18.0/oauth/access_token"
-    params = {
-        "client_id": client_id,
-        "redirect_uri": redirect_uri,
-        "client_secret": client_secret,
-        "code": code
-    }
-    
-    async with httpx.AsyncClient() as client:
-        resp = await client.get(token_url, params=params)
-        if resp.status_code != 200:
-             raise HTTPException(status_code=400, detail=f"Instagram token failed: {resp.text}")
-        token_data = resp.json()
-        
-    access_token = token_data.get("access_token")
-    
-    # Save to DB
-    conn = db.query(SocialConnection).filter(SocialConnection.user_id == current_user.id, SocialConnection.platform == "instagram").first()
-    if not conn:
-        conn = SocialConnection(user_id=current_user.id, platform="instagram")
-        db.add(conn)
-    
-    conn.access_token = encrypt_secret(access_token)
-    conn.account_name = "Instagram Account" # Ideally fetch profile
-    db.commit()
-    
-    return {"status": "connected"}
 
 @app.post("/auth/notion/save")
 async def save_notion_key(api_key: str = Form(...), page_id: str = Form(...), current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
@@ -1650,12 +1672,11 @@ async def get_workflow_state(
 async def stream_workflow_state(
     thread_id: str,
     request: Request,
-    token: Optional[str] = None,
     org_id: Optional[str] = None,
     authorization: Optional[str] = Header(None),
     db: Session = Depends(get_db),
 ):
-    current_user = await get_current_user_from_query_or_header(token, authorization, db)
+    current_user = await get_current_user_from_query_or_header(request=request, authorization=authorization, db=db)
     current_org = _resolve_current_org_for_user(db, current_user, org_id)
 
     async def event_gen():
@@ -1776,13 +1797,6 @@ async def _execute_publish(db: Session, user: User, publish_info: dict):
                     text=text_content[:3000],
                     image_path=image_path
                 )
-            elif platform == "instagram" and "instagram" in tokens:
-                if image_path and image_path.startswith("http"):
-                    await publish_to_instagram(
-                        access_token=get_social_token(db, tokens["instagram"], "access_token"),
-                        text=text_content[:2200],
-                        image_url=image_path
-                    )
             elif platform == "notion" and "notion" in tokens:
                 conn = tokens["notion"]
                 await publish_to_notion(

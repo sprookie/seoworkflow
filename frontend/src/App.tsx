@@ -103,7 +103,6 @@ const AppContent: React.FC = () => {
           <Route path="/image-studio" element={<></>} />
           <Route path="/settings" element={<></>} />
           <Route path="/settings/callback/linkedin" element={<ProtectedRoute><AuthCallbackPage platform="linkedin" /></ProtectedRoute>} />
-          <Route path="/settings/callback/instagram" element={<ProtectedRoute><AuthCallbackPage platform="instagram" /></ProtectedRoute>} />
           <Route path="*" element={<Navigate to="/" />} />
         </Routes>
       </main>

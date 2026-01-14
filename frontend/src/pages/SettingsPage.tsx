@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
-import { Linkedin, Instagram, CheckCircle, Trash2, FileText } from 'lucide-react';
+import { Linkedin, CheckCircle, Trash2, FileText } from 'lucide-react';
 
 interface Connection {
   platform: string;
@@ -309,38 +309,6 @@ const SettingsPage: React.FC = () => {
             </button>
           </div>
 
-          {/* Instagram */}
-          <div className="p-6 flex items-center justify-between">
-            <div className="flex items-center gap-4">
-              <div className="w-12 h-12 bg-pink-100 rounded-full flex items-center justify-center text-pink-600">
-                <Instagram size={24} />
-              </div>
-              <div>
-                <h3 className="font-medium text-gray-900">Instagram (via Facebook)</h3>
-                <div className="text-sm text-gray-500 flex items-center gap-2">
-                  {getConnectionStatus('instagram') ? (
-                    <span className="text-green-600 flex items-center gap-1">
-                      <CheckCircle size={14} /> Connected as {getConnectionStatus('instagram')?.account_name}
-                    </span>
-                  ) : (
-                    <span className="text-gray-400">Not connected</span>
-                  )}
-                </div>
-              </div>
-            </div>
-            <button
-              onClick={() => handleConnect('instagram')}
-              disabled={loading || !!getConnectionStatus('instagram')}
-              className={`px-4 py-2 rounded-lg font-medium transition-colors ${
-                getConnectionStatus('instagram')
-                  ? 'bg-gray-100 text-gray-400 cursor-default'
-                  : 'bg-pink-600 text-white hover:bg-pink-700'
-              }`}
-            >
-              {getConnectionStatus('instagram') ? 'Connected' : 'Connect'}
-            </button>
-          </div>
-
           {/* Notion */}
           <div className="p-6">
             <div className="flex items-center justify-between">
@@ -426,7 +394,6 @@ const SettingsPage: React.FC = () => {
           <strong>Note on Callbacks:</strong> Ensure your app callback URLs are configured in LinkedIn Developer Portal and Meta App Dashboard:
           <ul className="list-disc ml-5 mt-2 space-y-1">
               <li>LinkedIn Redirect URI: <code>http://localhost:5173/settings/callback/linkedin</code></li>
-              <li>Instagram/Facebook Redirect URI: <code>http://localhost:5173/settings/callback/instagram</code></li>
           </ul>
       </div>
     </div>

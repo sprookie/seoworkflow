@@ -84,7 +84,6 @@ const ImageStudioPage: React.FC<ImageStudioPageProps> = ({ isActive }) => {
     const qs = new URLSearchParams();
     const version = imageVersions[path];
     if (typeof version === 'number') qs.set('v', String(version));
-    if (token) qs.set('token', token);
     const query = qs.toString();
     return `/api/images/image/${filename}${query ? `?${query}` : ''}`;
   };

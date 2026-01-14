@@ -1,6 +1,8 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import axios from 'axios';
 
+axios.defaults.withCredentials = true;
+
 interface AuthContextType {
   token: string | null;
   username: string | null;
@@ -119,6 +121,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const logout = () => {
+    axios.post('/api/images/auth/logout').catch(() => {});
     setToken(null);
     setRefreshToken(null);
     setUsername(null);

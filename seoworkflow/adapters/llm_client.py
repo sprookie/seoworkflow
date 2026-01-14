@@ -35,6 +35,7 @@ class LLMClient:
         openai_api_key = os.getenv("OPENAI_API_KEY")
         openai_base_url = os.getenv("OPENAI_BASE_URL")
         openai_model_name = os.getenv("OPENAI_MODEL", "gpt-5")
+        grok_model_name = os.getenv("GROK_MODEL", "x-ai/grok-4.1-fast")
         
         print(f"[DEBUG] LLMClient.create - DeepSeek Key: {'Yes' if ds_api_key else 'No'}, Google Key: {'Yes' if google_api_key else 'No'}, OpenAI Key: {'Yes' if openai_api_key else 'No'}")
         
@@ -60,6 +61,11 @@ class LLMClient:
                 model_name=openai_model_name,
                 api_key=openai_api_key,
                 base_url=openai_base_url if openai_base_url else None
+            )
+            llms["grok"] = ChatOpenAI(
+                model_name=grok_model_name,
+                api_key=openai_api_key,
+                base_url=openai_base_url if openai_base_url else "https://openrouter.ai/api/v1"
             )
             
         if google_api_key:

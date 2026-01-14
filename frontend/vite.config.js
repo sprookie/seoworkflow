@@ -12,6 +12,8 @@ export default defineConfig({
         },
     },
     server: {
+        allowedHosts: ['snapop.ai', 'www.snapop.ai'],
+        host: true,
         proxy: {
             '/api/langgraph': {
                 target: langgraphTarget,
@@ -24,5 +26,9 @@ export default defineConfig({
                 rewrite: function (path) { return path.replace(/^\/api\/images/, ''); }
             }
         }
+    },
+    preview: {
+        allowedHosts: ['snapop.ai', 'www.snapop.ai'],
+        host: true
     }
 });
