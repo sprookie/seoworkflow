@@ -9,7 +9,7 @@ from langgraph.types import interrupt
 from seoworkflow.config import brand
 from seoworkflow.state import BlogState, GraphContext
 from seoworkflow.adapters.llm_client import get_client, LLMClient
-from seoworkflow.utils.crawl import parse_page
+from seoworkflow.utils.crawl import parse_page_async
 from seoworkflow.utils.serp import build_topic_pool
 from seoworkflow.config.brand import get_default_brand_profile
 from seoworkflow.config.criteria import get_scoring_criteria
@@ -23,6 +23,7 @@ from seoworkflow.prompts import (
     GENERATE_BRIEF_PROMPT,
     GENERATE_DRAFT_EN_PROMPT,
     GENERATE_DRAFT_ZH_PROMPT,
+    TRANSLATE_TO_ZH_PROMPT,
     ARTICLE_OPTIMIZATION_PROMPT,
     AI_PARAPHRASING_PROMPT,
     USER_REVISION_PROMPT,
@@ -183,10 +184,83 @@ def _get_provider(state: BlogState, reasoner: bool = False) -> str:
 
 
 def _get_language_instruction(state: BlogState) -> str:
-    lang = state.get("language", "en")
-    if lang == "zh":
+    lang = (state.get("language") or "en").strip().lower()
+    if lang.startswith("zh"):
         return "请使用中文(Simplified Chinese)进行输出。"
+    if lang.startswith("ja"):
+        return "日本語で出力してください。"
+    if lang.startswith("ko"):
+        return "한국어로 출력해 주세요."
+    if lang.startswith("es"):
+        return "Por favor, escribe en español."
+    if lang.startswith("fr"):
+        return "Veuillez écrire en français."
+    if lang.startswith("de"):
+        return "Bitte auf Deutsch schreiben."
+    if lang.startswith("it"):
+        return "Per favore scrivi in italiano."
+    if lang.startswith("pt"):
+        return "Por favor, escreva em português."
     return "Please output in English."
+
+
+def _needs_zh_preview(state: BlogState) -> bool:
+    lang = (state.get("language") or "en").strip().lower()
+    return not lang.startswith("zh")
+
+
+def _chunk_text_by_paragraph(text: str, max_chars: int) -> List[str]:
+    text = (text or "").strip()
+    if not text:
+        return []
+    if len(text) <= max_chars:
+        return [text]
+
+    parts = [p for p in text.split("\n\n") if p.strip()]
+    chunks: List[str] = []
+    buf: List[str] = []
+    cur = 0
+
+    for p in parts:
+        add_len = len(p) + (2 if buf else 0)
+        if buf and cur + add_len > max_chars:
+            chunks.append("\n\n".join(buf))
+            buf = [p]
+            cur = len(p)
+            continue
+        buf.append(p)
+        cur += add_len
+
+    if buf:
+        chunks.append("\n\n".join(buf))
+    return chunks
+
+
+async def _translate_markdown_to_zh(runtime, text: str) -> str:
+    text = (text or "").strip()
+    if not text:
+        return ""
+
+    client = await _get_client(runtime)
+    provider = "google_translate"
+
+    chunks = _chunk_text_by_paragraph(text, max_chars=6000)
+    out_parts: List[str] = []
+
+    for chunk in chunks:
+        try:
+            resp = await client.one_step_chat(
+                [
+                    {"role": "system", "content": TRANSLATE_TO_ZH_PROMPT},
+                    {"role": "user", "content": chunk},
+                ],
+                provider=provider,
+            )
+            out_parts.append((resp or "").strip())
+        except Exception:
+            return ""
+
+    return "\n\n".join([p for p in out_parts if p])
 
 
 async def n2_parse_product_and_keywords(state: BlogState, runtime) -> BlogState:
@@ -223,7 +297,7 @@ async def n2_parse_product_and_keywords(state: BlogState, runtime) -> BlogState:
     target_url = state.get("target_url")
     
     if target_url:
-        parsed = await asyncio.to_thread(parse_page, target_url)
+        parsed = await parse_page_async(target_url)
         prompt = PARSE_PAGE_STRUCTURE_PROMPT
         data = parsed
     else:
@@ -414,6 +488,7 @@ async def n8_generate_draft(state: BlogState, runtime) -> BlogState:
     client = await _get_client(runtime)
     provider = state.get("model_provider")
     app_type = state.get("app_type", "seo_blog")
+    lang_pref = (state.get("language") or "en").strip().lower()
     
     brief = state.get("brief", {}) or state.get("brief_raw", {})
     brand_profile = state.get("brand_profile", {})
@@ -424,6 +499,9 @@ async def n8_generate_draft(state: BlogState, runtime) -> BlogState:
         "brand_profile": brand_profile,
         "product_info": product_info,
     }
+
+    if lang_pref.startswith("zh") and app_type != "linkedin":
+        return await n8b_generate_draft_zh(state, runtime)
 
     if app_type == "linkedin":
         prompt = LINKEDIN_GENERATE_DRAFT_PROMPT
@@ -483,9 +561,9 @@ async def n9_self_check_and_optimize(state: BlogState, runtime) -> BlogState:
     if reduce_ai_rate is None:
         reduce_ai_rate = True
     
-    lang_pref = (state.get("language") or "").lower()
-    use_zh = "zh" in lang_pref
-    draft = (state.get("draft_zh") if use_zh else state.get("draft_en")) or ""
+    lang_pref = (state.get("language") or "").strip().lower()
+    use_zh = lang_pref.startswith("zh")
+    draft = ((state.get("draft_zh") or state.get("draft_en")) if use_zh else (state.get("draft_en") or state.get("draft_zh"))) or ""
     brand_profile = state.get("brand_profile", {})
     
     if app_type == "linkedin":
@@ -530,11 +608,18 @@ async def n9_self_check_and_optimize(state: BlogState, runtime) -> BlogState:
                 provider=_resolve_provider(provider, require_reasoning=True)
             )
 
-    return {
+    final_draft_zh = ""
+    if _needs_zh_preview(state) and isinstance(final_draft, str) and final_draft.strip():
+        final_draft_zh = await _translate_markdown_to_zh(runtime, final_draft)
+
+    out: BlogState = {
         "draft_v2": final_draft,
         "draft_v2_raw": final_draft,
         "logs": ["n9_AI自检二次优化"],
     }
+    if final_draft_zh:
+        out["draft_v2_zh"] = final_draft_zh
+    return out
 
 
 async def n9b_user_prompt_revision(state: BlogState, runtime) -> BlogState:
@@ -544,10 +629,22 @@ async def n9b_user_prompt_revision(state: BlogState, runtime) -> BlogState:
     prompt_user = state.get("user_revision_prompt")
     brand_profile = state.get("brand_profile", {})
     
+    if not _has_value(state.get("draft_v3")) and not prompt_user:
+        resp = interrupt(
+            {
+                "type": "user_revision",
+                "current_draft": draft,
+                "current_draft_zh": state.get("draft_v2_zh") or "",
+                "msg": "如果你对当前文章不满意，请输入修改要求；留空则直接进入下一步。",
+            }
+        )
+        if isinstance(resp, dict):
+            prompt_user = (resp.get("user_revision_prompt") or "").strip()
+
     if not prompt_user and _has_value(state.get("draft_v3")):
-        return {"draft_v3": state.get("draft_v3"), "logs": ["n9b_用户提示二次修改"]}
+        return {"draft_v3": state.get("draft_v3"), "draft_v3_zh": state.get("draft_v3_zh") or state.get("draft_v2_zh") or "", "logs": ["n9b_用户提示二次修改"]}
     if not prompt_user:
-        return {"draft_v3": draft, "logs": ["n9b_用户提示二次修改"]}
+        return {"draft_v3": draft, "draft_v3_zh": state.get("draft_v2_zh") or "", "logs": ["n9b_用户提示二次修改"]}
         
     data = {
         "draft": draft,
@@ -561,7 +658,14 @@ async def n9b_user_prompt_revision(state: BlogState, runtime) -> BlogState:
         provider=provider
     )
     
-    return {"draft_v3": raw_resp, "logs": ["n9b_用户提示二次修改"]}
+    draft_v3_zh = ""
+    if _needs_zh_preview(state) and isinstance(raw_resp, str) and raw_resp.strip():
+        draft_v3_zh = await _translate_markdown_to_zh(runtime, raw_resp)
+
+    out: BlogState = {"draft_v3": raw_resp, "logs": ["n9b_用户提示二次修改"]}
+    if draft_v3_zh:
+        out["draft_v3_zh"] = draft_v3_zh
+    return out
 
 
 async def n9c_auto_generate_images(state: BlogState, runtime) -> BlogState:
@@ -641,14 +745,15 @@ async def n9c_auto_generate_images(state: BlogState, runtime) -> BlogState:
 
 async def n10_human_edit_and_confirm(state: BlogState) -> BlogState:
     current_draft = state.get("draft_v3") or state.get("draft_v2") or state.get("draft_zh") or state.get("draft_en")
+    current_draft_str = current_draft if isinstance(current_draft, str) else (json.dumps(current_draft, ensure_ascii=False, default=str) if current_draft is not None else "")
+    current_draft_zh = state.get("draft_v3_zh") or state.get("draft_v2_zh") or state.get("final_article_zh") or ""
     
     # Interrupt for human review/editing
     # The workflow will pause and return this value in __interrupt__
-    response = interrupt({
-        "type": "human_review",
-        "current_draft": current_draft,
-        "msg": "Please review and edit the draft if needed."
-    })
+    interrupt_payload = {"type": "human_review", "current_draft": current_draft_str, "msg": "Please review and edit the draft if needed."}
+    if current_draft_zh:
+        interrupt_payload["current_draft_zh"] = current_draft_zh
+    response = interrupt(interrupt_payload)
     
     # When resumed, response will contain the input provided by the user (via Command)
     if response is None:
@@ -658,9 +763,14 @@ async def n10_human_edit_and_confirm(state: BlogState) -> BlogState:
         response = {"final_article": response}
         
     # Priority: 1. Response from interrupt, 2. State (if updated via update_state), 3. Current draft
-    final_article = response.get("final_article") or state.get("final_article") or current_draft
+    final_article = response.get("final_article") or state.get("final_article") or current_draft_str
+    final_article_str = final_article if isinstance(final_article, str) else (json.dumps(final_article, ensure_ascii=False, default=str) if final_article is not None else "")
+    final_article_zh = state.get("final_article_zh") or state.get("draft_v2_zh") or ""
     
-    return {"final_article": final_article, "logs": ["n10_人工编辑客户确认"]}
+    out: BlogState = {"final_article": final_article_str, "logs": ["n10_人工编辑客户确认"]}
+    if final_article_zh:
+        out["final_article_zh"] = final_article_zh
+    return out
 
 
 async def n11_publish_and_archive(state: BlogState, runtime) -> BlogState:

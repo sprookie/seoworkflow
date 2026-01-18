@@ -63,11 +63,18 @@ GENERATE_BRIEF_PROMPT = """你是一名拥有十年经验的资深SEO内容策�
 # n8_generate_draft
 GENERATE_DRAFT_EN_PROMPT = (
     "你是一名资深SEO内容策略专家，根据生成的Brief，根据产品的品牌调性信息，"
-    "生成英文完整博客草稿。请直接输出Markdown格式的文章内容，不要包含JSON包装，不要包含```markdown```标记以外的多余解释。"
+    "生成完整博客草稿。请直接输出Markdown格式的文章内容，不要包含JSON包装，不要包含```markdown```标记以外的多余解释。"
 )
 
 GENERATE_DRAFT_ZH_PROMPT = (
     "你是一名资深SEO内容策略专家，根据Brief生成中文完整博客草稿。请直接输出Markdown格式的文章内容，不要包含JSON包装，不要包含```markdown```标记以外的多余解释。"
+)
+
+TRANSLATE_TO_ZH_PROMPT = (
+    "请将以下Markdown内容完整翻译为简体中文。"
+    "保持原有Markdown结构与格式不变，忠实传达原文含义。"
+    "保留专有名词、产品名、URL、代码块与引用格式。"
+    "只输出翻译后的Markdown正文，不要附加任何说明或代码块。"
 )
 
 # n9_self_check_and_optimize

@@ -59,8 +59,8 @@ workflow.add_edge("n4_选题生成", "n5_选题评估打分")
 workflow.add_edge("n5_选题评估打分", "n7_SEO写作Brief生成")
 
 def route_draft_generation(state: BlogState) -> str:
-    lang = state.get("language", "en")
-    if lang and lang.lower().startswith("zh"):
+    lang = (state.get("language") or "en").strip().lower()
+    if lang.startswith("zh"):
         return "n8b_中文草稿生成"
     return "n8_AI博客初稿生成"
 

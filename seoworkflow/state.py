@@ -58,12 +58,15 @@ class BlogState(TypedDict, total=False):
     self_check_raw: Any
     draft_v2: Any
     draft_v2_raw: Any
+    draft_v2_zh: Optional[str]
     draft_v3: Any
+    draft_v3_zh: Optional[str]
     auto_generate_images: bool
     reduce_ai_rate: Optional[bool]
     image_prompts: List[str]
     generated_images: List[str]
     final_article: Any
+    final_article_zh: Optional[str]
     publish_info: Dict[str, Any]
     bilingual_pairs: List[Dict[str, str]]
     evaluation_score: Optional[float]

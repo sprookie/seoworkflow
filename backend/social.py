@@ -1,0 +1,243 @@
+import base64
+import hashlib
+import os
+from datetime import datetime, timedelta
+from typing import Optional
+
+try:
+    from cryptography.fernet import Fernet, InvalidToken
+except Exception:
+    Fernet = None
+    InvalidToken = Exception
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from sqlalchemy.orm import Session
+
+from backend.auth import get_client_ip, get_current_user, rate_limiter
+from backend.config import SECRET_KEY
+from backend.db.models import SocialConnection, User
+from backend.db.session import get_db
+
+router = APIRouter()
+
+
+def _build_fernet():
+    if not Fernet:
+        return None
+    key_bytes = hashlib.sha256(SECRET_KEY.encode("utf-8")).digest()
+    fernet_key = base64.urlsafe_b64encode(key_bytes)
+    return Fernet(fernet_key)
+
+
+fernet = _build_fernet()
+
+
+def encrypt_secret(value: Optional[str]) -> Optional[str]:
+    if not value:
+        return value
+    if not fernet:
+        raise RuntimeError("Encryption unavailable")
+    if value.startswith("enc:"):
+        return value
+    token = fernet.encrypt(value.encode("utf-8"))
+    return "enc:" + token.decode("utf-8")
+
+
+def decrypt_secret(value: Optional[str]) -> Optional[str]:
+    if not value:
+        return value
+    if not fernet:
+        raise RuntimeError("Decryption unavailable")
+    if not value.startswith("enc:"):
+        return value
+    token_str = value[4:]
+    try:
+        decrypted = fernet.decrypt(token_str.encode("utf-8"))
+        return decrypted.decode("utf-8")
+    except InvalidToken as e:
+        raise RuntimeError("Failed to decrypt secret") from e
+
+
+def get_social_token(db: Session, conn: SocialConnection, field: str) -> Optional[str]:
+    stored = getattr(conn, field, None)
+    if not stored:
+        return stored
+    if stored.startswith("enc:"):
+        return decrypt_secret(stored)
+    encrypted = encrypt_secret(stored)
+    setattr(conn, field, encrypted)
+    db.add(conn)
+    db.commit()
+    return stored
+
+
+def _get_redirect_uri(platform: str) -> str:
+    platform = platform.lower()
+    if platform == "linkedin":
+        return os.getenv("LINKEDIN_REDIRECT_URI", "http://127.0.0.1:5173/settings/callback/linkedin")
+    raise ValueError(f"Unknown platform: {platform}")
+
+
+@router.get("/auth/linkedin/url")
+def linkedin_auth_url(request: Request):
+    ip = get_client_ip(request)
+    if not rate_limiter.allow(f"linkedin_url:ip:{ip}", limit=60, window_seconds=60):
+        raise HTTPException(status_code=429, detail="Too many requests")
+
+    client_id = os.getenv("LINKEDIN_CLIENT_ID")
+    if not client_id:
+        raise HTTPException(status_code=400, detail="LinkedIn Client ID not configured in .env")
+
+    redirect_uri = _get_redirect_uri("linkedin")
+    scope = "w_member_social openid profile email"
+    state = os.urandom(16).hex()
+
+    print("\n[DEBUG] LinkedIn Auth Request:")
+    print(f" - Client ID: {client_id}")
+    print(f" - Redirect URI: {redirect_uri}")
+    print(f" - Scope: {scope}")
+
+    from urllib.parse import quote, urlencode
+
+    params = {
+        "response_type": "code",
+        "client_id": client_id,
+        "redirect_uri": redirect_uri,
+        "state": state,
+        "scope": scope,
+    }
+    query_string = urlencode(params, quote_via=quote)
+    url = f"https://www.linkedin.com/oauth/v2/authorization?{query_string}"
+    print(f" - Full Auth URL: {url}\n")
+    return {"url": url}
+
+
+@router.post("/auth/linkedin/callback")
+async def linkedin_callback(
+    request: Request,
+    code: str = Form(...),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    ip = get_client_ip(request)
+    if not rate_limiter.allow(f"linkedin_callback:ip:{ip}", limit=20, window_seconds=60):
+        raise HTTPException(status_code=429, detail="Too many requests")
+
+    client_id = os.getenv("LINKEDIN_CLIENT_ID")
+    client_secret = os.getenv("LINKEDIN_CLIENT_SECRET")
+    if not client_id or not client_secret:
+        raise HTTPException(status_code=500, detail="Missing LINKEDIN_CLIENT_ID or LINKEDIN_CLIENT_SECRET")
+
+    redirect_uri = _get_redirect_uri("linkedin")
+
+    token_url = "https://www.linkedin.com/oauth/v2/accessToken"
+    data = {
+        "grant_type": "authorization_code",
+        "code": code,
+        "redirect_uri": redirect_uri,
+        "client_id": client_id,
+        "client_secret": client_secret,
+    }
+
+    try:
+        import httpx
+    except Exception:
+        raise HTTPException(status_code=500, detail="HTTP client not available")
+
+    async with httpx.AsyncClient() as client:
+        resp = await client.post(token_url, data=data)
+        if resp.status_code != 200:
+            raise HTTPException(status_code=400, detail=f"LinkedIn token failed: {resp.text}")
+        token_data = resp.json()
+
+        access_token = token_data.get("access_token")
+        expires_in = token_data.get("expires_in")
+        expires_at = datetime.utcnow() + timedelta(seconds=expires_in)
+
+        user_info_url = "https://api.linkedin.com/v2/userinfo"
+        headers = {"Authorization": f"Bearer {access_token}"}
+        user_resp = await client.get(user_info_url, headers=headers)
+        account_name = "LinkedIn User"
+        if user_resp.status_code == 200:
+            user_info = user_resp.json()
+            account_name = user_info.get("name") or f"{user_info.get('given_name', '')} {user_info.get('family_name', '')}".strip()
+
+    conn = (
+        db.query(SocialConnection)
+        .filter(
+            SocialConnection.user_id == current_user.id,
+            SocialConnection.platform == "linkedin",
+        )
+        .first()
+    )
+    if not conn:
+        conn = SocialConnection(user_id=current_user.id, platform="linkedin")
+        db.add(conn)
+
+    conn.access_token = encrypt_secret(access_token)
+    conn.expires_at = expires_at
+    conn.account_name = account_name
+    db.commit()
+
+    return {"status": "connected", "account_name": account_name}
+
+
+@router.post("/auth/notion/save")
+async def save_notion_key(
+    api_key: str = Form(...),
+    page_id: str = Form(...),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        import httpx
+    except Exception:
+        raise HTTPException(status_code=500, detail="HTTP client not available")
+
+    async with httpx.AsyncClient() as client:
+        headers = {"Authorization": f"Bearer {api_key}", "Notion-Version": "2022-06-28"}
+        resp = await client.get("https://api.notion.com/v1/users/me", headers=headers)
+        if resp.status_code != 200:
+            raise HTTPException(status_code=400, detail="Invalid Notion API Key")
+        bot_info = resp.json()
+        bot_name = bot_info.get("name", "Notion Bot")
+
+    conn = (
+        db.query(SocialConnection)
+        .filter(
+            SocialConnection.user_id == current_user.id,
+            SocialConnection.platform == "notion",
+        )
+        .first()
+    )
+    if not conn:
+        conn = SocialConnection(user_id=current_user.id, platform="notion")
+        db.add(conn)
+
+    conn.access_token = encrypt_secret(api_key)
+    conn.account_id = page_id
+    conn.account_name = bot_name
+    db.commit()
+
+    return {"status": "connected", "account_name": bot_name}
+
+
+@router.post("/auth/notion/disconnect")
+async def disconnect_notion(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    conn = (
+        db.query(SocialConnection)
+        .filter(
+            SocialConnection.user_id == current_user.id,
+            SocialConnection.platform == "notion",
+        )
+        .first()
+    )
+    if conn:
+        db.delete(conn)
+        db.commit()
+    return {"status": "disconnected"}
+
+
+@router.get("/api/social/connections")
+def get_social_connections(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    conns = db.query(SocialConnection).filter(SocialConnection.user_id == current_user.id).all()
+    return [{"platform": c.platform, "connected": True, "account_name": c.account_name} for c in conns]

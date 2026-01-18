@@ -30,6 +30,7 @@ class LLMClient:
         # Load Google config
         google_api_key = os.getenv("GOOGLE_API_KEY")
         google_model_name = os.getenv("GOOGLE_MODEL", "gemini-3-pro-preview")
+        google_translate_model_name = os.getenv("GOOGLE_TRANSLATE_MODEL", "google/gemini-2.0-flash-001")
         
         # Load OpenAI config
         openai_api_key = os.getenv("OPENAI_API_KEY")
@@ -71,6 +72,11 @@ class LLMClient:
         if google_api_key:
             llms["google"] = ChatOpenAI(
                 model_name=google_model_name,
+                api_key=google_api_key,
+                base_url=openai_base_url,
+            )
+            llms["google_translate"] = ChatOpenAI(
+                model_name=google_translate_model_name,
                 api_key=google_api_key,
                 base_url=openai_base_url,
             )

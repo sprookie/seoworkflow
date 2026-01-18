@@ -12,9 +12,11 @@ const MarkdownEditor: React.FC<{
   placeholder?: string;
   readOnly?: boolean;
   defaultMode?: 'write' | 'preview';
+  zhPreview?: string;
   className?: string;
-}> = ({ value, onChange, placeholder, readOnly = false, defaultMode = 'write', className = '' }) => {
-  const [mode, setMode] = useState<'write' | 'preview'>(defaultMode);
+}> = ({ value, onChange, placeholder, readOnly = false, defaultMode = 'write', zhPreview, className = '' }) => {
+  const [mode, setMode] = useState<'write' | 'preview' | 'zh_preview'>(defaultMode);
+  const hasZhPreview = Boolean((zhPreview || '').trim());
 
   // Dynamic classes based on mode
   // Write mode: Fixed height (passed via className or default), internal scroll
@@ -24,6 +26,38 @@ const MarkdownEditor: React.FC<{
       ? `overflow-hidden ${className || 'h-[600px]'}` 
       : `overflow-auto ${className || 'min-h-[500px]'}`
   }`;
+
+  const MarkdownPreview = ({ text }: { text: string }) => (
+    <div className="p-8 prose prose-blue max-w-none prose-headings:font-bold prose-h1:text-3xl prose-h2:text-2xl prose-a:text-blue-600 hover:prose-a:underline break-words">
+      <ReactMarkdown 
+        remarkPlugins={[remarkGfm]}
+        components={{
+          img: ({node, ...props}) => <img {...props} className="max-w-full h-auto rounded-lg shadow-sm my-6 mx-auto" />,
+          h1: ({node, ...props}) => <h1 {...props} className="text-3xl font-bold mt-8 mb-6 text-gray-900 border-b pb-2" />,
+          h2: ({node, ...props}) => <h2 {...props} className="text-2xl font-bold mt-8 mb-4 text-gray-800" />,
+          h3: ({node, ...props}) => <h3 {...props} className="text-xl font-bold mt-6 mb-3 text-gray-800" />,
+          ul: ({node, ...props}) => <ul {...props} className="list-disc pl-6 my-4 space-y-2" />,
+          ol: ({node, ...props}) => <ol {...props} className="list-decimal pl-6 my-4 space-y-2" />,
+          li: ({node, ...props}) => <li {...props} className="text-gray-700 leading-relaxed" />,
+          p: ({node, ...props}) => <p {...props} className="my-4 text-gray-700 leading-relaxed text-base" />,
+          a: ({node, ...props}) => <a {...props} className="text-blue-600 hover:underline font-medium" target="_blank" rel="noopener noreferrer" />,
+          table: ({node, ...props}) => <div className="overflow-x-auto my-6 border rounded-lg shadow-sm"><table {...props} className="min-w-full divide-y divide-gray-200" /></div>,
+          th: ({node, ...props}) => <th {...props} className="px-4 py-3 bg-gray-50 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider" />,
+          td: ({node, ...props}) => <td {...props} className="px-4 py-3 whitespace-nowrap text-sm text-gray-600 border-t" />,
+          blockquote: ({node, ...props}) => <blockquote {...props} className="border-l-4 border-blue-500 bg-blue-50 pl-4 py-2 italic text-gray-700 my-6 rounded-r-lg" />,
+          code: ({node, ...props}) => {
+              // @ts-ignore
+              const inline = props.inline || !String(props.children).includes('\n');
+              return inline 
+                  ? <code {...props} className="bg-gray-100 px-1.5 py-0.5 rounded text-sm font-mono text-pink-500 font-medium" />
+                  : <code {...props} className="block bg-gray-900 text-gray-100 p-4 rounded-lg overflow-x-auto font-mono text-sm my-6 shadow-md" />;
+          }
+        }}
+      >
+        {text}
+      </ReactMarkdown>
+    </div>
+  );
 
   return (
     <div className={containerClasses}>
@@ -51,6 +85,19 @@ const MarkdownEditor: React.FC<{
             <Eye size={14} />
             Preview
           </button>
+          {hasZhPreview && (
+            <button
+              onClick={() => setMode('zh_preview')}
+              className={`flex items-center gap-2 px-3 py-1.5 rounded-md transition-all ${
+                mode === 'zh_preview'
+                  ? 'bg-white text-blue-600 shadow-sm font-medium'
+                  : 'text-gray-500 hover:text-gray-700'
+              }`}
+            >
+              <Eye size={14} />
+              中文预览
+            </button>
+          )}
         </div>
         
         {!readOnly && mode === 'write' && (
@@ -68,36 +115,10 @@ const MarkdownEditor: React.FC<{
             spellCheck={false}
             readOnly={readOnly}
           />
+        ) : mode === 'preview' ? (
+          <MarkdownPreview text={value} />
         ) : (
-          <div className="p-8 prose prose-blue max-w-none prose-headings:font-bold prose-h1:text-3xl prose-h2:text-2xl prose-a:text-blue-600 hover:prose-a:underline break-words">
-            <ReactMarkdown 
-              remarkPlugins={[remarkGfm]}
-              components={{
-                img: ({node, ...props}) => <img {...props} className="max-w-full h-auto rounded-lg shadow-sm my-6 mx-auto" />,
-                h1: ({node, ...props}) => <h1 {...props} className="text-3xl font-bold mt-8 mb-6 text-gray-900 border-b pb-2" />,
-                h2: ({node, ...props}) => <h2 {...props} className="text-2xl font-bold mt-8 mb-4 text-gray-800" />,
-                h3: ({node, ...props}) => <h3 {...props} className="text-xl font-bold mt-6 mb-3 text-gray-800" />,
-                ul: ({node, ...props}) => <ul {...props} className="list-disc pl-6 my-4 space-y-2" />,
-                ol: ({node, ...props}) => <ol {...props} className="list-decimal pl-6 my-4 space-y-2" />,
-                li: ({node, ...props}) => <li {...props} className="text-gray-700 leading-relaxed" />,
-                p: ({node, ...props}) => <p {...props} className="my-4 text-gray-700 leading-relaxed text-base" />,
-                a: ({node, ...props}) => <a {...props} className="text-blue-600 hover:underline font-medium" target="_blank" rel="noopener noreferrer" />,
-                table: ({node, ...props}) => <div className="overflow-x-auto my-6 border rounded-lg shadow-sm"><table {...props} className="min-w-full divide-y divide-gray-200" /></div>,
-                th: ({node, ...props}) => <th {...props} className="px-4 py-3 bg-gray-50 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider" />,
-                td: ({node, ...props}) => <td {...props} className="px-4 py-3 whitespace-nowrap text-sm text-gray-600 border-t" />,
-                blockquote: ({node, ...props}) => <blockquote {...props} className="border-l-4 border-blue-500 bg-blue-50 pl-4 py-2 italic text-gray-700 my-6 rounded-r-lg" />,
-                code: ({node, ...props}) => {
-                    // @ts-ignore
-                    const inline = props.inline || !String(props.children).includes('\n');
-                    return inline 
-                        ? <code {...props} className="bg-gray-100 px-1.5 py-0.5 rounded text-sm font-mono text-pink-500 font-medium" />
-                        : <code {...props} className="block bg-gray-900 text-gray-100 p-4 rounded-lg overflow-x-auto font-mono text-sm my-6 shadow-md" />;
-                }
-              }}
-            >
-              {value}
-            </ReactMarkdown>
-          </div>
+          <MarkdownPreview text={zhPreview || ''} />
         )}
       </div>
 
@@ -189,6 +210,7 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
   const [logs, setLogs] = useState<string[]>([]);
   const [result, setResult] = useState<any>(null);
   const [interrupt, setInterrupt] = useState<any>(null);
+  const [userRevisionPrompt, setUserRevisionPrompt] = useState<string>('');
   const [editedArticle, setEditedArticle] = useState<string>("");
   const hasLoadedDraftRef = useRef(false);
   const eventSourceRef = useRef<EventSource | null>(null);
@@ -366,6 +388,13 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
     return JSON.parse(trimmed);
   };
 
+  const isUserRevisionInterrupt = (it: any) => {
+    if (!it || typeof it !== 'object') return false;
+    if (it.type === 'user_revision') return true;
+    const msg = typeof it.msg === 'string' ? it.msg : '';
+    return msg.includes('修改要求') || msg.includes('留空则直接进入下一步') || msg.includes('输入修改要求');
+  };
+
   const handleSaveBrandProfile = async () => {
     const name = (input.brand_profile_name || '').trim();
     if (!name) {
@@ -420,7 +449,9 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
 
     if (interruptData) {
       setInterrupt(interruptData);
-      if (!hasLoadedDraftRef.current) {
+      if (isUserRevisionInterrupt(interruptData)) {
+        setUserRevisionPrompt('');
+      } else if (!hasLoadedDraftRef.current) {
         setEditedArticle(interruptData.current_draft || "");
         hasLoadedDraftRef.current = true;
       }
@@ -631,6 +662,27 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
       }
   };
 
+  const handleUserRevisionResume = async (promptOverride?: string) => {
+    if (!activeThreadId) return;
+    try {
+      const promptValue = (promptOverride !== undefined ? promptOverride : userRevisionPrompt) || "";
+      await axios.post(`/api/images/workflow/resume`, {
+        thread_id: activeThreadId,
+        user_revision_prompt: promptValue
+      });
+      setInterrupt(null);
+      setUserRevisionPrompt('');
+
+      if (isActive && isDocVisible) {
+        fetchThreadState(activeThreadId);
+        startStateStream(activeThreadId);
+      }
+    } catch (err) {
+      console.error("Failed to resume user revision", err);
+      alert("Failed to resume workflow");
+    }
+  };
+
   const handleStop = async () => {
     if (!activeThreadId) return;
     if (!confirm("Are you sure you want to stop this task?")) return;
@@ -655,6 +707,8 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
       fetchThreads();
     }
   };
+
+  const isUserRevision = isUserRevisionInterrupt(interrupt);
 
   return isActive ? (
     <div className="max-w-7xl mx-auto min-h-screen flex flex-col pb-20">
@@ -843,10 +897,11 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
                     onChange={(e) => setInput({...input, model_provider: e.target.value as any})}
                     className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 outline-none"
                   >
+                    <option value="grok">Grok 4.1 Fast</option>
                     <option value="deepseek">DeepSeek(thinking)</option>
                     <option value="google">Google Gemini</option>
                     <option value="openai">OpenAI</option>
-                    <option value="grok">Grok 4.1 Fast</option>
+                    
                   </select>
                 </div>
 
@@ -1048,33 +1103,80 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
                        {result && <CheckCircle className="text-green-500 w-5 h-5" />}
                      </div>
                      <div className="flex-1 p-6 flex flex-col">
-                        {interrupt ? (
+                       {interrupt ? (
                            <div className="flex flex-col gap-4">
                                <div className="bg-yellow-50 border border-yellow-200 p-4 rounded-lg text-yellow-800 text-sm flex items-start gap-2">
                                    <div className="mt-0.5">⚠️</div>
                                    <div>
-                                       <div className="font-bold">Human Review Required</div>
-                                       <div>{interrupt.msg || "Please review and edit the draft below before proceeding."}</div>
+                                       <div className="font-bold">{isUserRevision ? 'Review & Revision' : 'Human Review Required'}</div>
+                                       <div>{interrupt.msg || (isUserRevision ? "Review the draft. If you want changes, enter a prompt and continue." : "Please review and edit the draft below before proceeding.")}</div>
                                    </div>
                                </div>
                                
-                               <div className="flex-col">
-                                   <MarkdownEditor
-                                       value={editedArticle}
-                                       onChange={setEditedArticle}
-                                       placeholder="Edit article here..."
-                                       className="h-[600px]"
-                                   />
-                               </div>
+                              {isUserRevision ? (
+                                <div className="flex flex-col gap-4">
+                                  <div className="flex flex-col">
+                                    <label className="block text-sm font-medium text-gray-700 mb-2">修改要求（可选）</label>
+                                    <textarea
+                                      value={userRevisionPrompt}
+                                      onChange={(e) => setUserRevisionPrompt(e.target.value)}
+                                      placeholder="例如：语气更专业、加一段对比表、补充使用步骤、删掉某段夸张表达…"
+                                      className="w-full h-28 px-4 py-3 border rounded-lg focus:ring-2 focus:ring-blue-500 outline-none resize-none text-sm"
+                                    />
+                                  </div>
+                                  <MarkdownEditor
+                                    value={interrupt?.current_draft || ''}
+                                    onChange={() => {}}
+                                    placeholder="Draft"
+                                    readOnly={true}
+                                    defaultMode="preview"
+                                    className="h-[520px]"
+                                    zhPreview={interrupt?.current_draft_zh}
+                                  />
+                                </div>
+                              ) : (
+                                <div className="flex-col">
+                                    <MarkdownEditor
+                                        value={editedArticle}
+                                        onChange={setEditedArticle}
+                                        placeholder="Edit article here..."
+                                        className="h-[600px]"
+                                        zhPreview={interrupt?.current_draft_zh}
+                                    />
+                                </div>
+                              )}
 
                                <div className="flex justify-end gap-3">
-                                   <button
-                                       onClick={handleResume}
-                                       className="bg-green-600 text-white px-6 py-2 rounded-lg hover:bg-green-700 transition-colors font-medium flex items-center gap-2 shadow-sm"
-                                   >
-                                       <CheckCircle size={18} />
-                                       Confirm & Publish
-                                   </button>
+                                  {isUserRevision ? (
+                                    <>
+                                      <button
+                                        onClick={() => handleUserRevisionResume('')}
+                                        className="bg-gray-200 text-gray-800 px-6 py-2 rounded-lg hover:bg-gray-300 transition-colors font-medium flex items-center gap-2 shadow-sm"
+                                      >
+                                        直接继续
+                                      </button>
+                                      <button
+                                        onClick={() => handleUserRevisionResume()}
+                                        disabled={!userRevisionPrompt.trim()}
+                                        className={`px-6 py-2 rounded-lg transition-colors font-medium flex items-center gap-2 shadow-sm ${
+                                          userRevisionPrompt.trim()
+                                            ? 'bg-green-600 text-white hover:bg-green-700'
+                                            : 'bg-green-300 text-white cursor-not-allowed'
+                                        }`}
+                                      >
+                                        <CheckCircle size={18} />
+                                        提交修改
+                                      </button>
+                                    </>
+                                  ) : (
+                                    <button
+                                      onClick={handleResume}
+                                      className="bg-green-600 text-white px-6 py-2 rounded-lg hover:bg-green-700 transition-colors font-medium flex items-center gap-2 shadow-sm"
+                                    >
+                                      <CheckCircle size={18} />
+                                      Confirm & Publish
+                                    </button>
+                                  )}
                                </div>
                            </div>
                         ) : result ? (
@@ -1110,6 +1212,7 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
                                            placeholder="Final result"
                                            readOnly={true}
                                            defaultMode="preview"
+                                           zhPreview={result?.final_article_zh}
                                        />
                                   </div>
                               </div>

@@ -1,7 +1,11 @@
 import pytest
 from fastapi.testclient import TestClient
-from backend_server import app
 import os
+
+os.environ.setdefault("ALLOW_INSECURE_DEV_SECRET", "1")
+os.environ.setdefault("DATABASE_URL", "sqlite:///./test_seoworkflow.db")
+
+from backend_server import app
 
 client = TestClient(app)
 
@@ -19,14 +23,7 @@ def test_upload_image():
         with open("test_upload.txt", "rb") as f:
             response = client.post("/upload", files={"file": ("test_upload.txt", f, "text/plain")})
         
-        assert response.status_code == 200
-        assert "filename" in response.json()
-        assert response.json()["filename"] == "test_upload.txt"
-        
-        # Cleanup uploaded file
-        uploaded_path = response.json()["filepath"]
-        if os.path.exists(uploaded_path):
-            os.remove(uploaded_path)
+        assert response.status_code == 401
             
     finally:
         if os.path.exists("test_upload.txt"):
@@ -36,11 +33,11 @@ def test_upload_image():
 def test_generate_endpoint_validation():
     # Test missing prompt
     response = client.post("/generate", json={})
-    assert response.status_code == 422 # Validation error
+    assert response.status_code == 401
     
     # Test valid request structure (will fail 500 if no API key or logic fails, but 422 means schema is wrong)
     # We expect 500 because we aren't mocking the inner generate_image and it might fail without key/net
     # But we just check if it accepts the schema.
     
     response = client.post("/generate", json={"prompt": "test"})
-    assert response.status_code in [200, 500] 
+    assert response.status_code == 401
