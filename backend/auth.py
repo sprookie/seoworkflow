@@ -1,12 +1,12 @@
 import hashlib
-import hmac
+import uuid
 import time
 import threading
 from collections import defaultdict, deque
 from datetime import datetime, timedelta
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Request, Response, status
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from jose import JWTError, jwt
 from passlib.context import CryptContext
@@ -14,7 +14,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from backend.config import ACCESS_TOKEN_EXPIRE_MINUTES, ALGORITHM, REFRESH_TOKEN_EXPIRE_DAYS, SECRET_KEY
-from backend.db.models import Organization, OrganizationMember, User
+from backend.db.models import Organization, OrganizationMember, RefreshSession, User
 from backend.db.session import get_db
 
 router = APIRouter()
@@ -74,11 +74,18 @@ def create_refresh_token(data: dict):
 def _hash_refresh_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
-def _refresh_token_matches(user: User, token: str) -> bool:
-    stored = user.refresh_token_hash or ""
-    if not stored:
-        return False
-    return hmac.compare_digest(stored, _hash_refresh_token(token))
+def _create_refresh_session(db: Session, user: User, refresh_token: str, request: Request) -> RefreshSession:
+    session = RefreshSession(
+        id=str(uuid.uuid4()),
+        user_id=user.id,
+        token_hash=_hash_refresh_token(refresh_token),
+        created_at=datetime.utcnow(),
+        last_used_at=datetime.utcnow(),
+        user_agent=request.headers.get("user-agent"),
+        ip_address=get_client_ip(request),
+    )
+    db.add(session)
+    return session
 
 async def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)):
     credentials_exception = HTTPException(
@@ -149,6 +156,9 @@ class Token(BaseModel):
 class RefreshTokenRequest(BaseModel):
     refresh_token: str
 
+class LogoutRequest(BaseModel):
+    refresh_token: Optional[str] = None
+
 @router.post("/auth/register")
 def register(user: UserCreate, request: Request, db: Session = Depends(get_db)):
     ip = get_client_ip(request)
@@ -198,13 +208,12 @@ async def login_for_access_token(
 
     access_token = create_access_token(data={"sub": user.username})
     refresh_token = create_refresh_token(data={"sub": user.username})
-    user.refresh_token_hash = _hash_refresh_token(refresh_token)
-    user.refresh_token_issued_at = datetime.utcnow()
-    db.add(user)
+    _create_refresh_session(db, user, refresh_token, request)
     try:
         db.commit()
     except Exception:
         db.rollback()
+        raise HTTPException(status_code=500, detail="Failed to create refresh session")
     set_access_cookie(response, request, access_token)
     return {"access_token": access_token, "refresh_token": refresh_token, "token_type": "bearer"}
 
@@ -228,27 +237,29 @@ async def refresh_token(payload_req: RefreshTokenRequest, request: Request, resp
     if user is None:
         raise credentials_exception
 
-    if user.refresh_token_hash:
-        if not _refresh_token_matches(user, payload_req.refresh_token):
-            raise credentials_exception
-    else:
-        user.refresh_token_hash = _hash_refresh_token(payload_req.refresh_token)
-        user.refresh_token_issued_at = datetime.utcnow()
-        db.add(user)
-        try:
-            db.commit()
-        except Exception:
-            db.rollback()
+    token_hash = _hash_refresh_token(payload_req.refresh_token)
+    session = (
+        db.query(RefreshSession)
+        .filter(
+            RefreshSession.user_id == user.id,
+            RefreshSession.token_hash == token_hash,
+            RefreshSession.revoked_at.is_(None),
+        )
+        .first()
+    )
+    if not session:
+        raise credentials_exception
 
     access_token = create_access_token(data={"sub": user.username})
     new_refresh_token = create_refresh_token(data={"sub": user.username})
-    user.refresh_token_hash = _hash_refresh_token(new_refresh_token)
-    user.refresh_token_issued_at = datetime.utcnow()
-    db.add(user)
+    session.token_hash = _hash_refresh_token(new_refresh_token)
+    session.last_used_at = datetime.utcnow()
+    db.add(session)
     try:
         db.commit()
     except Exception:
         db.rollback()
+        raise HTTPException(status_code=500, detail="Failed to update refresh session")
     set_access_cookie(response, request, access_token)
     return {"access_token": access_token, "refresh_token": new_refresh_token, "token_type": "bearer"}
 
@@ -257,14 +268,34 @@ async def logout(
     request: Request,
     response: Response,
     authorization: Optional[str] = Header(None),
+    payload: Optional[LogoutRequest] = Body(None),
     db: Session = Depends(get_db),
 ):
     try:
         user = await get_current_user_from_cookie_or_header(request=request, authorization=authorization, db=db)
-        user.refresh_token_hash = None
-        user.refresh_token_issued_at = None
-        db.add(user)
-        db.commit()
+        if payload and payload.refresh_token:
+            token_hash = _hash_refresh_token(payload.refresh_token)
+            session = (
+                db.query(RefreshSession)
+                .filter(
+                    RefreshSession.user_id == user.id,
+                    RefreshSession.token_hash == token_hash,
+                    RefreshSession.revoked_at.is_(None),
+                )
+                .first()
+            )
+            if session:
+                session.revoked_at = datetime.utcnow()
+                session.last_used_at = datetime.utcnow()
+                db.add(session)
+                db.commit()
+        else:
+            (
+                db.query(RefreshSession)
+                .filter(RefreshSession.user_id == user.id, RefreshSession.revoked_at.is_(None))
+                .update({"revoked_at": datetime.utcnow()})
+            )
+            db.commit()
     except Exception:
         pass
     clear_access_cookie(response)

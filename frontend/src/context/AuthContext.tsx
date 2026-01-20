@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import axios from 'axios';
 
 axios.defaults.withCredentials = true;
@@ -23,8 +23,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [token, setToken] = useState<string | null>(localStorage.getItem('token'));
   const [refreshToken, setRefreshToken] = useState<string | null>(localStorage.getItem('refresh_token'));
   const [username, setUsername] = useState<string | null>(localStorage.getItem('username'));
-  const [isRefreshing, setIsRefreshing] = useState(false);
-  const refreshQueueRef = React.useRef<Array<(t: string | null) => void>>([]);
+  const isRefreshingRef = useRef(false);
+  const refreshQueueRef = useRef<Array<(t: string | null) => void>>([]);
   const clearUserCache = () => {
     const keys = [
       'settings_social_connections',
@@ -78,7 +78,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             const currentRefreshToken = localStorage.getItem('refresh_token');
             if (currentRefreshToken) {
                 try {
-                    if (isRefreshing) {
+                    if (isRefreshingRef.current) {
                       const waitForToken = new Promise<string | null>((resolve) => {
                         refreshQueueRef.current.push(resolve);
                       });
@@ -89,7 +89,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                       }
                       throw new Error("Refresh failed");
                     }
-                    setIsRefreshing(true);
+                    isRefreshingRef.current = true;
                     const res = await axios.post('/api/images/auth/refresh', {
                         refresh_token: currentRefreshToken
                     });
@@ -111,7 +111,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                     });
                     logout();
                 } finally {
-                    setIsRefreshing(false);
+                    isRefreshingRef.current = false;
                 }
             } else {
                 logout();
@@ -161,7 +161,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const logout = () => {
-    axios.post('/api/images/auth/logout').catch(() => {});
+    const currentRefreshToken = localStorage.getItem('refresh_token');
+    const payload = currentRefreshToken ? { refresh_token: currentRefreshToken } : undefined;
+    axios.post('/api/images/auth/logout', payload).catch(() => {});
     clearUserCache();
     setToken(null);
     setRefreshToken(null);
