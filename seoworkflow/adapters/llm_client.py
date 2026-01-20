@@ -30,12 +30,14 @@ class LLMClient:
         # Load Google config
         google_api_key = os.getenv("GOOGLE_API_KEY")
         google_model_name = os.getenv("GOOGLE_MODEL", "gemini-3-pro-preview")
+        google_flash_model_name = os.getenv("GOOGLE_FLASH_MODEL", "google/gemini-3-flash-preview")
         google_translate_model_name = os.getenv("GOOGLE_TRANSLATE_MODEL", "google/gemini-2.0-flash-001")
         
         # Load OpenAI config
         openai_api_key = os.getenv("OPENAI_API_KEY")
         openai_base_url = os.getenv("OPENAI_BASE_URL")
         openai_model_name = os.getenv("OPENAI_MODEL", "gpt-5")
+        openai_gpt5mini_model_name = os.getenv("OPENAI_GPT5MINI_MODEL", "openai/gpt-5-mini")
         grok_model_name = os.getenv("GROK_MODEL", "x-ai/grok-4.1-fast")
         
         print(f"[DEBUG] LLMClient.create - DeepSeek Key: {'Yes' if ds_api_key else 'No'}, Google Key: {'Yes' if google_api_key else 'No'}, OpenAI Key: {'Yes' if openai_api_key else 'No'}")
@@ -63,6 +65,11 @@ class LLMClient:
                 api_key=openai_api_key,
                 base_url=openai_base_url if openai_base_url else None
             )
+            llms["openai_gpt5mini"] = ChatOpenAI(
+                model_name=openai_gpt5mini_model_name,
+                api_key=openai_api_key,
+                base_url=openai_base_url if openai_base_url else None
+            )
             llms["grok"] = ChatOpenAI(
                 model_name=grok_model_name,
                 api_key=openai_api_key,
@@ -72,6 +79,11 @@ class LLMClient:
         if google_api_key:
             llms["google"] = ChatOpenAI(
                 model_name=google_model_name,
+                api_key=google_api_key,
+                base_url=openai_base_url,
+            )
+            llms["google_flash"] = ChatOpenAI(
+                model_name=google_flash_model_name,
                 api_key=google_api_key,
                 base_url=openai_base_url,
             )

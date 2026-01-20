@@ -12,6 +12,9 @@ const ImageStudioPage: React.FC<ImageStudioPageProps> = ({ isActive }) => {
   const [prompt, setPrompt] = useState('');
   const aspectRatioOptions = ['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9'] as const;
   const [aspectRatio, setAspectRatio] = useState<(typeof aspectRatioOptions)[number]>('1:1');
+  const [imageModelName, setImageModelName] = useState<'google/gemini-3-pro-image-preview' | 'google/gemini-2.5-flash-image'>(
+    'google/gemini-3-pro-image-preview'
+  );
   const [selectedImage, setSelectedImage] = useState<string | null>(null);
   const [generatedImages, setGeneratedImages] = useState<string[]>([]);
   const [imageVersions, setImageVersions] = useState<Record<string, number>>({});
@@ -180,7 +183,7 @@ const ImageStudioPage: React.FC<ImageStudioPageProps> = ({ isActive }) => {
       const res = await axios.post('/api/images/generate', {
         prompt,
         input_images: inputs,
-        model_name: "google/gemini-3-pro-image-preview",
+        model_name: imageModelName,
         aspect_ratio: aspectRatio
       });
 
@@ -273,6 +276,20 @@ const ImageStudioPage: React.FC<ImageStudioPageProps> = ({ isActive }) => {
                     {r}
                   </option>
                 ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-2">Image Generation Model</label>
+              <select
+                value={imageModelName}
+                onChange={(e) =>
+                  setImageModelName(e.target.value as 'google/gemini-3-pro-image-preview' | 'google/gemini-2.5-flash-image')
+                }
+                className="w-full px-4 py-3 border rounded-lg focus:ring-2 focus:ring-purple-500 outline-none bg-white"
+              >
+                <option value="google/gemini-3-pro-image-preview">google/gemini-3-pro-image-preview</option>
+                <option value="google/gemini-2.5-flash-image">google/gemini-2.5-flash-image</option>
               </select>
             </div>
 

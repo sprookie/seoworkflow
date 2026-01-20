@@ -138,12 +138,13 @@ interface WorkflowInput {
   country: string;
   language: string;
   app_type: 'seo_blog' | 'linkedin';
-  model_provider: 'deepseek' | 'google' | 'openai' | 'grok';
+  model_provider: 'google' | 'openai' | 'deepseek' | 'deepseek_chat' | 'google_flash' | 'openai_gpt5mini' | 'grok';
   // LinkedIn Specific
   linkedin_competitors?: string; // Comma separated
   target_audience_persona?: string;
   // Image Generation
   auto_generate_images: boolean;
+  image_model_name?: 'google/gemini-3-pro-image-preview' | 'google/gemini-2.5-flash-image';
   reduce_ai_rate: boolean;
   // Brand Tone
   brand_mode: 'default' | 'auto' | 'saved' | 'custom';
@@ -199,6 +200,7 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
     linkedin_competitors: '',
     target_audience_persona: 'Professional Gardeners, Agriculture Tech Enthusiasts',
     auto_generate_images: false,
+    image_model_name: 'google/gemini-3-pro-image-preview',
     reduce_ai_rate: true,
     brand_mode: 'auto',
     brand_profile_id: null,
@@ -220,6 +222,7 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
   // Image Studio State
   const [imagePrompt, setImagePrompt] = useState('');
   const [selectedImageForEdit, setSelectedImageForEdit] = useState<string | null>(null);
+  const [imageModelName, setImageModelName] = useState<'google/gemini-3-pro-image-preview' | 'google/gemini-2.5-flash-image'>('google/gemini-3-pro-image-preview');
   const [isGeneratingImage, setIsGeneratingImage] = useState(false);
   const [localImages, setLocalImages] = useState<string[]>([]);
   const [imageVersions, setImageVersions] = useState<Record<string, number>>({});
@@ -295,7 +298,7 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
         const res = await axios.post('/api/images/generate', {
             prompt: imagePrompt,
             input_images: inputs,
-            model_name: "google/gemini-3-pro-image-preview"
+            model_name: imageModelName
         });
         
         const newImages = res.data.images;
@@ -610,6 +613,7 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
         model_provider: input.model_provider,
         app_type: input.app_type,
         auto_generate_images: input.auto_generate_images,
+        image_model_name: input.image_model_name,
         reduce_ai_rate: input.reduce_ai_rate,
         auto_brand_profile: autoBrandProfile
       };
@@ -897,10 +901,18 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
                     onChange={(e) => setInput({...input, model_provider: e.target.value as any})}
                     className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 outline-none"
                   >
-                    <option value="grok">Grok 4.1 Fast</option>
-                    <option value="deepseek">DeepSeek(thinking)</option>
-                    <option value="google">Google Gemini</option>
-                    <option value="openai">OpenAI</option>
+                    <optgroup label="high cost">
+                      <option value="google">Gemini 3 Pro</option>
+                      <option value="openai">GPT 5.2</option>
+                    </optgroup>
+                    <optgroup label="low cost">
+                      <option value="grok">Grok 4.1 Fast(recommended)</option>
+                      <option value="deepseek">DeepSeek 3.2-thinking</option>
+                      <option value="deepseek_chat">DeepSeek 3.2</option>
+                      <option value="google_flash">Gemini 3 Flash</option>
+                      <option value="openai_gpt5mini">GPT 5 Mini</option>
+                      
+                    </optgroup>
                     
                   </select>
                 </div>
@@ -1012,6 +1024,24 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
                     </div>
                   </label>
                 </div>
+
+                {input.auto_generate_images && (
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">Image Model</label>
+                    <select
+                      value={input.image_model_name || 'google/gemini-3-pro-image-preview'}
+                      onChange={(e) => setInput(prev => ({ ...prev, image_model_name: e.target.value as any }))}
+                      className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 outline-none"
+                    >
+                      <optgroup label="high cost">
+                        <option value="google/gemini-3-pro-image-preview">google/gemini-3-pro-image-preview</option>
+                      </optgroup>
+                      <optgroup label="low cost">
+                        <option value="google/gemini-2.5-flash-image">google/gemini-2.5-flash-image</option>
+                      </optgroup>
+                    </select>
+                  </div>
+                )}
 
                 <div>
                   <label className="flex items-center gap-2 cursor-pointer p-3 border rounded-lg hover:bg-gray-50 transition-colors">
@@ -1274,6 +1304,22 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
                                        placeholder="Describe the image you want to generate..."
                                        className="w-full h-32 px-4 py-3 border rounded-lg focus:ring-2 focus:ring-purple-500 outline-none resize-none text-sm"
                                    />
+                               </div>
+
+                               <div>
+                                   <label className="block text-sm font-medium text-gray-700 mb-2">Image Model</label>
+                                   <select
+                                       value={imageModelName}
+                                       onChange={(e) => setImageModelName(e.target.value as any)}
+                                       className="w-full px-4 py-3 border rounded-lg focus:ring-2 focus:ring-purple-500 outline-none bg-white text-sm"
+                                   >
+                                       <optgroup label="high cost">
+                                           <option value="google/gemini-3-pro-image-preview">google/gemini-3-pro-image-preview</option>
+                                       </optgroup>
+                                       <optgroup label="low cost">
+                                           <option value="google/gemini-2.5-flash-image">google/gemini-2.5-flash-image</option>
+                                       </optgroup>
+                                   </select>
                                </div>
                                
                                <button

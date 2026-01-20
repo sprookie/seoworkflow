@@ -383,7 +383,7 @@ async def start_workflow(
     language_norm = language_norm.lower()
 
     provider_norm = (req.model_provider or "deepseek").strip().lower()
-    allowed_providers = {"deepseek", "openai", "google", "grok"}
+    allowed_providers = {"deepseek", "deepseek_chat", "openai", "openai_gpt5mini", "google", "google_flash", "grok"}
     if provider_norm not in allowed_providers:
         provider_norm = "deepseek"
 

@@ -280,13 +280,18 @@ async def generate(
         if request.aspect_ratio and request.aspect_ratio not in allowed_aspect_ratios:
             raise HTTPException(status_code=400, detail=f"Invalid aspect_ratio: {request.aspect_ratio}")
 
+        allowed_models = {"google/gemini-3-pro-image-preview", "google/gemini-2.5-flash-image"}
+        model_name = request.model_name or "google/gemini-3-pro-image-preview"
+        if model_name not in allowed_models:
+            raise HTTPException(status_code=400, detail=f"Invalid model_name: {model_name}")
+
         request_prefix = os.path.join(GENERATED_DIR, f"org{current_org.id}_gen_{uuid.uuid4().hex}")
         generated_files = await asyncio.to_thread(
             generate_image,
             prompt=request.prompt,
             api_key=API_KEY,
             image_paths=valid_images,
-            model_name=request.model_name,
+            model_name=model_name,
             aspect_ratio=request.aspect_ratio,
             output_prefix=request_prefix,
         )
