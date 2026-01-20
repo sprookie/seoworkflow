@@ -23,6 +23,27 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [token, setToken] = useState<string | null>(localStorage.getItem('token'));
   const [refreshToken, setRefreshToken] = useState<string | null>(localStorage.getItem('refresh_token'));
   const [username, setUsername] = useState<string | null>(localStorage.getItem('username'));
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const refreshQueueRef = React.useRef<Array<(t: string | null) => void>>([]);
+  const clearUserCache = () => {
+    const keys = [
+      'settings_social_connections',
+      'settings_social_connections_ts',
+      'settings_social_connections_force_refresh',
+      'settings_brand_profiles',
+      'settings_brand_profiles_ts',
+      'seo_workflow_threads',
+      'seo_workflow_threads_ts',
+      'seo_workflow_brand_profiles',
+      'seo_workflow_brand_profiles_ts',
+      'image_studio_gallery'
+    ];
+    keys.forEach((key) => {
+      try {
+        localStorage.removeItem(key);
+      } catch {}
+    });
+  };
 
   useEffect(() => {
     if (token) {
@@ -57,24 +78,40 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             const currentRefreshToken = localStorage.getItem('refresh_token');
             if (currentRefreshToken) {
                 try {
-                    console.log("Attempting to refresh token...");
+                    if (isRefreshing) {
+                      const waitForToken = new Promise<string | null>((resolve) => {
+                        refreshQueueRef.current.push(resolve);
+                      });
+                      const nextToken = await waitForToken;
+                      if (nextToken) {
+                        originalRequest.headers['Authorization'] = `Bearer ${nextToken}`;
+                        return axios(originalRequest);
+                      }
+                      throw new Error("Refresh failed");
+                    }
+                    setIsRefreshing(true);
                     const res = await axios.post('/api/images/auth/refresh', {
                         refresh_token: currentRefreshToken
                     });
-                    
                     const { access_token, refresh_token: newRefreshToken } = res.data;
-                    
-                    // Update state and storage
                     setToken(access_token);
                     setRefreshToken(newRefreshToken);
-                    
-                    // Retry original request with new token
+                    const q = refreshQueueRef.current.splice(0, refreshQueueRef.current.length);
+                    q.forEach(fn => {
+                      try { fn(access_token); } catch {}
+                    });
                     originalRequest.headers['Authorization'] = `Bearer ${access_token}`;
                     return axios(originalRequest);
                     
                 } catch (refreshErr) {
                     console.error("Refresh token failed", refreshErr);
+                    const q = refreshQueueRef.current.splice(0, refreshQueueRef.current.length);
+                    q.forEach(fn => {
+                      try { fn(null); } catch {}
+                    });
                     logout();
+                } finally {
+                    setIsRefreshing(false);
                 }
             } else {
                 logout();
@@ -115,6 +152,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const login = (newToken: string, newRefreshToken: string, newUsername: string) => {
+    if (!username || username !== newUsername) {
+      clearUserCache();
+    }
     setToken(newToken);
     setRefreshToken(newRefreshToken);
     setUsername(newUsername);
@@ -122,6 +162,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const logout = () => {
     axios.post('/api/images/auth/logout').catch(() => {});
+    clearUserCache();
     setToken(null);
     setRefreshToken(null);
     setUsername(null);

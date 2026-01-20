@@ -20,8 +20,9 @@ const LoginPage: React.FC = () => {
       const res = await axios.post('/api/images/token', formData);
       login(res.data.access_token, res.data.refresh_token, username);
       navigate('/');
-    } catch (err) {
-      setError('Invalid credentials');
+    } catch (err: any) {
+      const detail = err?.response?.data?.detail || err?.message || 'Login failed';
+      setError(detail);
     }
   };
 

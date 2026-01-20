@@ -58,7 +58,11 @@ def _get_s3_client():
         return _S3_CLIENT
     if not _s3_enabled():
         return None
-    _S3_CLIENT = boto3.client("s3", region_name=AWS_REGION)
+    session = boto3.session.Session()
+    creds = session.get_credentials()
+    if not creds or not creds.access_key:
+        raise RuntimeError("AWS credentials not configured for S3")
+    _S3_CLIENT = session.client("s3", region_name=AWS_REGION)
     return _S3_CLIENT
 
 

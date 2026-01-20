@@ -38,12 +38,30 @@ class User(Base):
     id = Column(Integer, primary_key=True, index=True)
     username = Column(String, unique=True, index=True)
     hashed_password = Column(String)
+    refresh_token_hash = Column(String, nullable=True)
+    refresh_token_issued_at = Column(DateTime, nullable=True)
 
     threads = relationship("Thread", back_populates="user")
     images = relationship("Image", back_populates="user")
     social_connections = relationship("SocialConnection", back_populates="user")
     memberships = relationship("OrganizationMember", back_populates="user")
     brand_profiles = relationship("BrandProfile", back_populates="user")
+    refresh_sessions = relationship("RefreshSession", back_populates="user")
+
+
+class RefreshSession(Base):
+    __tablename__ = "refresh_sessions"
+
+    id = Column(String, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"))
+    token_hash = Column(String, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    last_used_at = Column(DateTime, nullable=True)
+    revoked_at = Column(DateTime, nullable=True)
+    user_agent = Column(String, nullable=True)
+    ip_address = Column(String, nullable=True)
+
+    user = relationship("User", back_populates="refresh_sessions")
 
 
 class Thread(Base):
@@ -111,4 +129,3 @@ class BrandProfile(Base):
 
     user = relationship("User", back_populates="brand_profiles")
     organization = relationship("Organization", back_populates="brand_profiles")
-

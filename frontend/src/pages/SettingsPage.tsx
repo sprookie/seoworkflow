@@ -36,18 +36,27 @@ const SettingsPage: React.FC = () => {
     const now = Date.now();
     let connectionsFresh = false;
     let profilesFresh = false;
+    let forceRefreshConnections = false;
 
     try {
       const cachedConnections = localStorage.getItem('settings_social_connections');
       if (cachedConnections) setConnections(JSON.parse(cachedConnections));
       const connectionsTs = Number(localStorage.getItem('settings_social_connections_ts') || 0);
-      connectionsFresh = Boolean(connectionsTs) && now - connectionsTs < ttlMs;
+      forceRefreshConnections = localStorage.getItem('settings_social_connections_force_refresh') === '1';
+      connectionsFresh = !forceRefreshConnections && Boolean(connectionsTs) && now - connectionsTs < ttlMs;
 
       const cachedProfiles = localStorage.getItem('settings_brand_profiles');
       if (cachedProfiles) setBrandProfiles(JSON.parse(cachedProfiles));
       const profilesTs = Number(localStorage.getItem('settings_brand_profiles_ts') || 0);
       profilesFresh = Boolean(profilesTs) && now - profilesTs < ttlMs;
     } catch {
+    }
+
+    if (forceRefreshConnections) {
+      try {
+        localStorage.removeItem('settings_social_connections_force_refresh');
+      } catch {
+      }
     }
 
     if (!connectionsFresh) fetchConnections();

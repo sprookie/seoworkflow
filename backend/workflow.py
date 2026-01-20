@@ -557,6 +557,13 @@ async def _compute_workflow_state_snapshot(thread_id: str, current_user: User, c
             tasks = state.get("tasks", [])
             interrupt_value = _extract_interrupt_value(tasks)
 
+            if isinstance(values, dict):
+                await _maybe_enqueue_publish_from_values(
+                    thread_id=thread_id,
+                    user_id=db_thread.user_id,
+                    values=values,
+                )
+
             resume_ts = _THREAD_RECENT_RESUMES.get(thread_id)
             if resume_ts is not None:
                 if now - resume_ts >= 10.0:
