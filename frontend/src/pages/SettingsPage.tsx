@@ -1,11 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { Linkedin, CheckCircle, Trash2, FileText } from 'lucide-react';
+import { useLocation } from 'react-router-dom';
 
 interface Connection {
   platform: string;
   connected: boolean;
   account_name?: string;
+  expires_at?: string | null;
+  expired?: boolean;
 }
 
 interface BrandProfileItem {
@@ -27,6 +30,7 @@ const SettingsPage: React.FC = () => {
   const [brandProfileName, setBrandProfileName] = useState('');
   const [brandProfileJson, setBrandProfileJson] = useState('');
   const [brandProfileSaving, setBrandProfileSaving] = useState(false);
+  const location = useLocation();
 
   useEffect(() => {
     if (initializedRef.current) return;
@@ -62,6 +66,30 @@ const SettingsPage: React.FC = () => {
     if (!connectionsFresh) fetchConnections();
     if (!profilesFresh) fetchBrandProfiles();
   }, []);
+
+  useEffect(() => {
+    if (location.pathname !== '/settings') return;
+    const ttlMs = 10 * 60 * 1000;
+    const now = Date.now();
+    let connectionsFresh = false;
+    let forceRefreshConnections = false;
+
+    try {
+      const connectionsTs = Number(localStorage.getItem('settings_social_connections_ts') || 0);
+      forceRefreshConnections = localStorage.getItem('settings_social_connections_force_refresh') === '1';
+      connectionsFresh = !forceRefreshConnections && Boolean(connectionsTs) && now - connectionsTs < ttlMs;
+    } catch {
+    }
+
+    if (forceRefreshConnections) {
+      try {
+        localStorage.removeItem('settings_social_connections_force_refresh');
+      } catch {
+      }
+    }
+
+    if (!connectionsFresh) fetchConnections();
+  }, [location.pathname]);
 
   const fetchConnections = async () => {
     try {
@@ -169,6 +197,17 @@ const SettingsPage: React.FC = () => {
       }
   };
 
+  const handleLinkedinDisconnect = async () => {
+    if (!confirm("Disconnect LinkedIn?")) return;
+    try {
+      await axios.post('/api/images/auth/linkedin/disconnect');
+      fetchConnections();
+    } catch (err) {
+      console.error(err);
+      alert("Failed to disconnect LinkedIn");
+    }
+  };
+
   const handleConnect = async (platform: string) => {
     try {
       setLoading(true);
@@ -187,6 +226,9 @@ const SettingsPage: React.FC = () => {
     const conn = connections.find(c => c.platform === platform);
     return conn;
   };
+  const linkedinConnection = getConnectionStatus('linkedin');
+  const linkedinExpired = Boolean(linkedinConnection?.expired);
+  const linkedinReady = Boolean(linkedinConnection && !linkedinExpired);
 
   return (
     <div className="max-w-4xl mx-auto">
@@ -295,27 +337,44 @@ const SettingsPage: React.FC = () => {
               <div>
                 <h3 className="font-medium text-gray-900">LinkedIn</h3>
                 <div className="text-sm text-gray-500 flex items-center gap-2">
-                  {getConnectionStatus('linkedin') ? (
-                    <span className="text-green-600 flex items-center gap-1">
-                      <CheckCircle size={14} /> Connected as {getConnectionStatus('linkedin')?.account_name}
-                    </span>
+                  {linkedinConnection ? (
+                    linkedinExpired ? (
+                      <span className="text-amber-600 flex items-center gap-1">
+                        Session expired. Please reconnect.
+                      </span>
+                    ) : (
+                      <span className="text-green-600 flex items-center gap-1">
+                        <CheckCircle size={14} /> Connected as {linkedinConnection?.account_name}
+                      </span>
+                    )
                   ) : (
                     <span className="text-gray-400">Not connected</span>
                   )}
                 </div>
               </div>
             </div>
-            <button
-              onClick={() => handleConnect('linkedin')}
-              disabled={loading || !!getConnectionStatus('linkedin')}
-              className={`px-4 py-2 rounded-lg font-medium transition-colors ${
-                getConnectionStatus('linkedin')
-                  ? 'bg-gray-100 text-gray-400 cursor-default'
-                  : 'bg-blue-600 text-white hover:bg-blue-700'
-              }`}
-            >
-              {getConnectionStatus('linkedin') ? 'Connected' : 'Connect'}
-            </button>
+            <div className="flex items-center gap-2">
+              {linkedinConnection ? (
+                <button
+                  onClick={handleLinkedinDisconnect}
+                  disabled={loading}
+                  className="px-4 py-2 rounded-lg font-medium bg-gray-100 text-red-500 hover:bg-red-50 transition-colors"
+                >
+                  Disconnect
+                </button>
+              ) : null}
+              <button
+                onClick={() => handleConnect('linkedin')}
+                disabled={loading || linkedinReady}
+                className={`px-4 py-2 rounded-lg font-medium transition-colors ${
+                  linkedinReady
+                    ? 'bg-gray-100 text-gray-400 cursor-default'
+                    : 'bg-blue-600 text-white hover:bg-blue-700'
+                }`}
+              >
+                {linkedinConnection ? (linkedinExpired ? 'Reconnect' : 'Connected') : 'Connect'}
+              </button>
+            </div>
           </div>
 
           {/* Notion */}
@@ -399,12 +458,7 @@ const SettingsPage: React.FC = () => {
         </div>
       </div>
       
-      <div className="mt-8 bg-blue-50 border border-blue-200 rounded-lg p-4 text-sm text-blue-800">
-          <strong>Note on Callbacks:</strong> Ensure your app callback URLs are configured in LinkedIn Developer Portal and Meta App Dashboard:
-          <ul className="list-disc ml-5 mt-2 space-y-1">
-              <li>LinkedIn Redirect URI: <code>http://localhost:5173/settings/callback/linkedin</code></li>
-          </ul>
-      </div>
+
     </div>
   );
 };

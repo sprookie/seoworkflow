@@ -221,6 +221,22 @@ async def save_notion_key(
     return {"status": "connected", "account_name": bot_name}
 
 
+@router.post("/auth/linkedin/disconnect")
+async def disconnect_linkedin(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    conn = (
+        db.query(SocialConnection)
+        .filter(
+            SocialConnection.user_id == current_user.id,
+            SocialConnection.platform == "linkedin",
+        )
+        .first()
+    )
+    if conn:
+        db.delete(conn)
+        db.commit()
+    return {"status": "disconnected"}
+
+
 @router.post("/auth/notion/disconnect")
 async def disconnect_notion(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     conn = (
@@ -240,4 +256,18 @@ async def disconnect_notion(current_user: User = Depends(get_current_user), db: 
 @router.get("/api/social/connections")
 def get_social_connections(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     conns = db.query(SocialConnection).filter(SocialConnection.user_id == current_user.id).all()
-    return [{"platform": c.platform, "connected": True, "account_name": c.account_name} for c in conns]
+    now = datetime.utcnow()
+    payload = []
+    for conn in conns:
+        expires_at = conn.expires_at
+        expired = bool(expires_at and expires_at <= now)
+        payload.append(
+            {
+                "platform": conn.platform,
+                "connected": True,
+                "account_name": conn.account_name,
+                "expires_at": expires_at.isoformat() if expires_at else None,
+                "expired": expired,
+            }
+        )
+    return payload
