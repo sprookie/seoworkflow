@@ -10,11 +10,11 @@ snapop.ai {
   }
 
   handle_path /api/langgraph/* {
-    reverse_proxy backend:8123
+    reverse_proxy langgraph:8123
   }
 
   handle {
-    reverse_proxy frontend:5173
+    reverse_proxy frontend:80
   }
 }
 

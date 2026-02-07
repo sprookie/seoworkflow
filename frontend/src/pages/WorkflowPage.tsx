@@ -134,23 +134,14 @@ const MarkdownEditor: React.FC<{
 interface WorkflowInput {
   product_name: string;
   main_keyword: string;
-  target_url: string;
   country: string;
   language: string;
-  app_type: 'seo_blog' | 'linkedin';
-  model_provider: 'google' | 'openai' | 'deepseek' | 'deepseek_chat' | 'google_flash' | 'openai_gpt5mini' | 'grok';
-  // LinkedIn Specific
-  linkedin_competitors?: string; // Comma separated
-  target_audience_persona?: string;
+  model_provider: 'openrouter_claude' | 'claude' | 'google' | 'openai' | 'deepseek' | 'deepseek_chat' | 'google_flash' | 'openai_gpt5mini' | 'grok';
   // Image Generation
   auto_generate_images: boolean;
-  image_model_name?: 'google/gemini-3-pro-image-preview' | 'google/gemini-2.5-flash-image';
-  reduce_ai_rate: boolean;
-  // Brand Tone
-  brand_mode: 'default' | 'auto' | 'saved' | 'custom';
-  brand_profile_id?: number | null;
-  brand_profile_name?: string;
-  brand_profile_json?: string;
+  image_model_name: 'google/gemini-3-pro-image-preview' | 'google/gemini-2.5-flash-image';
+  // Run mode
+  auto_mode: boolean;  // 一键跑通模式
 }
 
 interface Thread {
@@ -166,13 +157,7 @@ type WorkflowPageProps = {
   isActive: boolean;
 };
 
-type BrandProfileItem = {
-  id: number;
-  name: string;
-  profile: any;
-  created_at: string;
-  updated_at: string;
-};
+
 
 const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
   const { token } = useAuth();
@@ -192,20 +177,12 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
   const [input, setInput] = useState<WorkflowInput>({
     product_name: 'Yieryi',
     main_keyword: 'Smart Soil Tester',
-    target_url: '',
     country: 'US',
     language: 'en',
-    app_type: 'seo_blog',
-    model_provider: 'deepseek',
-    linkedin_competitors: '',
-    target_audience_persona: 'Professional Gardeners, Agriculture Tech Enthusiasts',
+    model_provider: 'openrouter_claude',
     auto_generate_images: false,
     image_model_name: 'google/gemini-3-pro-image-preview',
-    reduce_ai_rate: true,
-    brand_mode: 'auto',
-    brand_profile_id: null,
-    brand_profile_name: '',
-    brand_profile_json: ''
+    auto_mode: false,
   });
   
   const [loading, setLoading] = useState(false);
@@ -214,6 +191,7 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
   const [interrupt, setInterrupt] = useState<any>(null);
   const [userRevisionPrompt, setUserRevisionPrompt] = useState<string>('');
   const [editedArticle, setEditedArticle] = useState<string>("");
+  const [selectedTopicIndex, setSelectedTopicIndex] = useState<number>(0);
   const hasLoadedDraftRef = useRef(false);
   const eventSourceRef = useRef<EventSource | null>(null);
   const reconnectTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -231,9 +209,6 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
     if (typeof document === 'undefined') return true;
     return document.visibilityState === 'visible';
   });
-  const [brandProfiles, setBrandProfiles] = useState<BrandProfileItem[]>([]);
-  const [brandProfilesLoading, setBrandProfilesLoading] = useState(false);
-  const [brandProfileSaving, setBrandProfileSaving] = useState(false);
   const cacheTtlMs = 10 * 60 * 1000;
 
   // Load cache on mount
@@ -248,10 +223,6 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
             setActiveThreadId(parsed[0].thread_id);
           }
         }
-      }
-      const cachedProfiles = localStorage.getItem('seo_workflow_brand_profiles');
-      if (cachedProfiles) {
-        setBrandProfiles(JSON.parse(cachedProfiles));
       }
     } catch (e) {
       console.error("Failed to load cache", e);
@@ -366,30 +337,7 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
       if (fresh && cached) return;
     } catch {
     }
-    fetchBrandProfiles();
   }, [activeThreadId, token]);
-
-  const fetchBrandProfiles = async () => {
-    if (!token) return;
-    setBrandProfilesLoading(true);
-    try {
-      const res = await axios.get('/api/images/api/brand-profiles');
-      const data = Array.isArray(res.data) ? res.data : [];
-      setBrandProfiles(data);
-      localStorage.setItem('seo_workflow_brand_profiles', JSON.stringify(data));
-      localStorage.setItem('seo_workflow_brand_profiles_ts', String(Date.now()));
-    } catch (err) {
-      console.error("Failed to fetch brand profiles", err);
-    } finally {
-      setBrandProfilesLoading(false);
-    }
-  };
-
-  const parseBrandProfileJson = (raw: string) => {
-    const trimmed = (raw || '').trim();
-    if (!trimmed) return null;
-    return JSON.parse(trimmed);
-  };
 
   const isUserRevisionInterrupt = (it: any) => {
     if (!it || typeof it !== 'object') return false;
@@ -398,40 +346,16 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
     return msg.includes('修改要求') || msg.includes('留空则直接进入下一步') || msg.includes('输入修改要求');
   };
 
-  const handleSaveBrandProfile = async () => {
-    const name = (input.brand_profile_name || '').trim();
-    if (!name) {
-      alert("Please enter a brand profile name.");
-      return;
-    }
-    let profile: any;
-    try {
-      profile = parseBrandProfileJson(input.brand_profile_json || '');
-    } catch (e: any) {
-      alert(e?.message || "Invalid JSON");
-      return;
-    }
-    if (!profile || typeof profile !== 'object') {
-      alert("Brand profile JSON must be an object.");
-      return;
-    }
+  const isTopicSelectionInterrupt = (it: any) => {
+    if (!it || typeof it !== 'object') return false;
+    if (it.type === 'topic_selection') return true;
+    const msg = typeof it.msg === 'string' ? it.msg : '';
+    return msg.includes('选题') || msg.includes('选择');
+  };
 
-    setBrandProfileSaving(true);
-    try {
-      const res = await axios.post('/api/images/api/brand-profiles', { name, profile });
-      const created = res.data as BrandProfileItem;
-      await fetchBrandProfiles();
-      setInput(prev => ({
-        ...prev,
-        brand_mode: 'saved',
-        brand_profile_id: created?.id ?? prev.brand_profile_id
-      }));
-    } catch (err: any) {
-      console.error("Failed to save brand profile", err);
-      alert(err.response?.data?.detail || err.message || "Failed to save brand profile");
-    } finally {
-      setBrandProfileSaving(false);
-    }
+  const isPublishConfirmationInterrupt = (it: any) => {
+    if (!it || typeof it !== 'object') return false;
+    return it.type === 'publish_confirmation';
   };
 
   const applyThreadSnapshot = (threadId: string, snapshot: any) => {
@@ -557,32 +481,6 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
       alert("Maximum 3 active threads allowed.");
       return;
     }
-
-    let resolvedBrandProfile: any | undefined;
-    let resolvedBrandProfileId: number | undefined;
-    let autoBrandProfile = false;
-
-    if (input.brand_mode === 'auto') {
-      autoBrandProfile = true;
-    } else if (input.brand_mode === 'saved') {
-      if (!input.brand_profile_id) {
-        alert("Please select a saved brand profile.");
-        return;
-      }
-      resolvedBrandProfileId = input.brand_profile_id;
-    } else if (input.brand_mode === 'custom') {
-      try {
-        const parsed = parseBrandProfileJson(input.brand_profile_json || '');
-        if (!parsed || typeof parsed !== 'object') {
-          alert("Brand profile JSON must be an object.");
-          return;
-        }
-        resolvedBrandProfile = parsed;
-      } catch (e: any) {
-        alert(e?.message || "Invalid JSON");
-        return;
-      }
-    }
     
     setLoading(true);
     try {
@@ -595,15 +493,14 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
 
       const threadId = globalThis.crypto?.randomUUID?.() ?? fallbackUuidV4();
 
-      // 1. Create Thread in DB (User's preferred method)
+      // 1. Create Thread in DB
       await axios.post('/api/images/api/threads', {
         thread_id: threadId,
         product_name: input.product_name,
-        app_type: input.app_type,
         model_provider: input.model_provider
       });
 
-      // 2. Start Workflow via Backend (Async, don't await result to avoid blocking UI)
+      // 2. Start Workflow via Backend
       const payload: any = {
         thread_id: threadId,
         product_name: input.product_name,
@@ -611,27 +508,10 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
         country: input.country,
         language: input.language,
         model_provider: input.model_provider,
-        app_type: input.app_type,
         auto_generate_images: input.auto_generate_images,
         image_model_name: input.image_model_name,
-        reduce_ai_rate: input.reduce_ai_rate,
-        auto_brand_profile: autoBrandProfile
+        auto_mode: input.auto_mode,
       };
-
-      const targetUrl = (input.target_url || '').trim();
-      if (targetUrl) payload.target_url = targetUrl;
-
-      if (resolvedBrandProfileId) {
-        payload.brand_profile_id = resolvedBrandProfileId;
-      }
-      if (resolvedBrandProfile) {
-        payload.brand_profile = resolvedBrandProfile;
-      }
-
-      if (input.app_type === 'linkedin') {
-          payload.linkedin_competitors = input.linkedin_competitors ? input.linkedin_competitors.split(',').map(s => s.trim()) : [];
-          payload.target_audience_persona = input.target_audience_persona;
-      }
 
       axios.post('/api/images/workflow/start', payload).catch(err => console.error("Workflow start background error:", err));
 
@@ -649,41 +529,117 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
 
   const handleResume = async () => {
       if (!activeThreadId) return;
+      stopStateStream();
+      setInterrupt(null);
       try {
           await axios.post(`/api/images/workflow/resume`, {
               thread_id: activeThreadId,
               final_article: editedArticle
           });
-          setInterrupt(null); 
-
           if (isActive && isDocVisible) {
-            fetchThreadState(activeThreadId);
-            startStateStream(activeThreadId);
+            const tid = activeThreadId;
+            setTimeout(() => {
+              if (tid) {
+                fetchThreadState(tid);
+                startStateStream(tid);
+              }
+            }, 2000);
           }
       } catch (err) {
           console.error("Failed to resume", err);
           alert("Failed to resume workflow");
+          if (isActive && isDocVisible && activeThreadId) {
+            startStateStream(activeThreadId);
+          }
       }
   };
 
   const handleUserRevisionResume = async (promptOverride?: string) => {
     if (!activeThreadId) return;
+    // Step 1: Stop SSE BEFORE sending resume
+    stopStateStream();
+    setInterrupt(null);
+    setUserRevisionPrompt('');
     try {
+      // Step 2: Send resume POST
       const promptValue = (promptOverride !== undefined ? promptOverride : userRevisionPrompt) || "";
       await axios.post(`/api/images/workflow/resume`, {
         thread_id: activeThreadId,
         user_revision_prompt: promptValue
       });
-      setInterrupt(null);
-      setUserRevisionPrompt('');
-
+      // Step 3: Delay before restarting SSE
       if (isActive && isDocVisible) {
-        fetchThreadState(activeThreadId);
-        startStateStream(activeThreadId);
+        const tid = activeThreadId;
+        setTimeout(() => {
+          if (tid) {
+            fetchThreadState(tid);
+            startStateStream(tid);
+          }
+        }, 2000);
       }
     } catch (err) {
       console.error("Failed to resume user revision", err);
       alert("Failed to resume workflow");
+      if (isActive && isDocVisible && activeThreadId) {
+        startStateStream(activeThreadId);
+      }
+    }
+  };
+
+  const handleTopicSelection = async (selectedTopic: any) => {
+    if (!activeThreadId) return;
+    // Step 1: Stop SSE BEFORE sending resume to prevent race condition
+    stopStateStream();
+    setInterrupt(null);
+    try {
+      // Step 2: Send resume POST (backend sets _THREAD_PENDING_RESUME)
+      await axios.post(`/api/images/workflow/resume`, {
+        thread_id: activeThreadId,
+        selected_topic: selectedTopic
+      });
+      // Step 3: Delay before restarting SSE to give LangGraph time to process resume
+      if (isActive && isDocVisible) {
+        const tid = activeThreadId;
+        setTimeout(() => {
+          if (tid) {
+            fetchThreadState(tid);
+            startStateStream(tid);
+          }
+        }, 2000);
+      }
+    } catch (err) {
+      console.error("Failed to resume with topic selection", err);
+      alert("Failed to resume workflow");
+      if (isActive && isDocVisible && activeThreadId) {
+        startStateStream(activeThreadId);
+      }
+    }
+  };
+
+  const handlePublishConfirmResume = async (action: 'confirm' | 'cancel') => {
+    if (!activeThreadId) return;
+    stopStateStream();
+    setInterrupt(null);
+    try {
+      await axios.post(`/api/images/workflow/resume`, {
+        thread_id: activeThreadId,
+        action: action,
+      });
+      if (isActive && isDocVisible) {
+        const tid = activeThreadId;
+        setTimeout(() => {
+          if (tid) {
+            fetchThreadState(tid);
+            startStateStream(tid);
+          }
+        }, 2000);
+      }
+    } catch (err) {
+      console.error("Failed to resume publish confirmation", err);
+      alert("Failed to resume workflow");
+      if (isActive && isDocVisible && activeThreadId) {
+        startStateStream(activeThreadId);
+      }
     }
   };
 
@@ -759,7 +715,7 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
                   </button>
                 </div>
                 <div className="text-xs text-gray-500 mt-1 flex justify-between">
-                  <span>{t.app_type === 'linkedin' ? 'LinkedIn' : 'SEO Blog'}</span>
+                  <span>SEO Blog</span>
                   <span>{t.status}</span>
                 </div>
                 <div className="text-xs text-gray-400 font-mono mt-1 truncate flex justify-between">
@@ -786,58 +742,6 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
                   <h3 className="text-xl font-bold text-gray-800 mb-6">Configure New Generation Task</h3>
                   <div className="space-y-4">
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Application Scenario</label>
-                  <div className="grid grid-cols-2 gap-3">
-                    <button
-                      className={`flex items-center justify-center p-3 border rounded-lg transition-all ${
-                        input.app_type === 'seo_blog' 
-                          ? 'border-blue-500 bg-blue-50 text-blue-700 ring-1 ring-blue-500' 
-                          : 'border-gray-200 hover:border-gray-300 text-gray-600'
-                      }`}
-                      onClick={() => setInput({...input, app_type: 'seo_blog'})}
-                    >
-                      <span className="font-medium">SEO Blog Post</span>
-                    </button>
-                    <button
-                      className={`flex items-center justify-center p-3 border rounded-lg transition-all ${
-                        input.app_type === 'linkedin' 
-                          ? 'border-blue-500 bg-blue-50 text-blue-700 ring-1 ring-blue-500' 
-                          : 'border-gray-200 hover:border-gray-300 text-gray-600'
-                      }`}
-                      onClick={() => setInput({...input, app_type: 'linkedin'})}
-                    >
-                      <span className="font-medium">LinkedIn Smart Content</span>
-                    </button>
-                  </div>
-                </div>
-
-                {input.app_type === 'linkedin' && (
-                  <div className="p-4 bg-indigo-50 rounded-lg border border-indigo-100 space-y-4">
-                     <h4 className="text-sm font-semibold text-indigo-800">LinkedIn Strategy Inputs</h4>
-                     <div>
-                        <label className="block text-xs font-medium text-indigo-700 mb-1">Competitor URLs (Comma separated)</label>
-                        <input 
-                          type="text" 
-                          value={input.linkedin_competitors || ''}
-                          onChange={(e) => setInput({...input, linkedin_competitors: e.target.value})}
-                          placeholder="https://linkedin.com/company/comp1, ..."
-                          className="w-full px-3 py-2 border border-indigo-200 rounded-md focus:ring-2 focus:ring-indigo-500 outline-none text-sm"
-                        />
-                     </div>
-                     <div>
-                        <label className="block text-xs font-medium text-indigo-700 mb-1">Target Audience Persona</label>
-                        <textarea 
-                          value={input.target_audience_persona || ''}
-                          onChange={(e) => setInput({...input, target_audience_persona: e.target.value})}
-                          placeholder="e.g. CTOs in Manufacturing, looking for cost reduction..."
-                          rows={2}
-                          className="w-full px-3 py-2 border border-indigo-200 rounded-md focus:ring-2 focus:ring-indigo-500 outline-none text-sm resize-none"
-                        />
-                     </div>
-                  </div>
-                )}
-
-                <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">Product Name</label>
                   <input 
                     type="text" 
@@ -856,18 +760,6 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
                   />
                 </div>
 
-                {input.app_type === 'seo_blog' && (
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">Target URL (Optional)</label>
-                    <input
-                      type="url"
-                      value={input.target_url}
-                      onChange={(e) => setInput({ ...input, target_url: e.target.value })}
-                      placeholder="https://example.com/product-page"
-                      className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 outline-none"
-                    />
-                  </div>
-                )}
                 <div className="grid grid-cols-2 gap-4">
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-1">Country</label>
@@ -902,6 +794,7 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
                     className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 outline-none"
                   >
                     <optgroup label="high cost">
+                      <option value="openrouter_claude">Claude 4.5 Sonnet (Default)</option>
                       <option value="google">Gemini 3 Pro</option>
                       <option value="openai">GPT 5.2</option>
                     </optgroup>
@@ -915,99 +808,6 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
                     </optgroup>
                     
                   </select>
-                </div>
-
-                <div className="p-4 bg-gray-50 rounded-lg border border-gray-200 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <label className="block text-sm font-medium text-gray-700">Brand Tone</label>
-                    <button
-                      type="button"
-                      onClick={fetchBrandProfiles}
-                      disabled={brandProfilesLoading}
-                      className="text-xs px-2 py-1 rounded border bg-white hover:bg-gray-50 disabled:opacity-60"
-                    >
-                      {brandProfilesLoading ? 'Refreshing...' : 'Refresh'}
-                    </button>
-                  </div>
-
-                  <select
-                    value={input.brand_mode}
-                    onChange={(e) => {
-                      const mode = e.target.value as WorkflowInput['brand_mode'];
-                      setInput(prev => ({
-                        ...prev,
-                        brand_mode: mode,
-                        brand_profile_id: mode === 'saved' ? prev.brand_profile_id : null
-                      }));
-                    }}
-                    className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 outline-none"
-                  >
-                    <option value="default">Use Default Brand Tone</option>
-                    <option value="auto">Auto Analyze Brand Tone (AI)</option>
-                    <option value="saved">Use Saved Brand Profile</option>
-                    <option value="custom">Import Brand Profile JSON</option>
-                  </select>
-
-                  {input.brand_mode === 'auto' && (
-                    <div className="text-xs text-gray-600">
-                      Brand tone will be analyzed from product name and keyword.
-                    </div>
-                  )}
-
-                  {input.brand_mode === 'saved' && (
-                    <div className="space-y-2">
-                      <label className="block text-xs font-medium text-gray-600">Saved Profiles</label>
-                      <select
-                        value={input.brand_profile_id ?? ''}
-                        onChange={(e) => {
-                          const v = e.target.value ? Number(e.target.value) : null;
-                          setInput(prev => ({ ...prev, brand_profile_id: v }));
-                        }}
-                        className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 outline-none"
-                      >
-                        <option value="">Select a brand profile...</option>
-                        {brandProfiles.map(p => (
-                          <option key={p.id} value={p.id}>{p.name}</option>
-                        ))}
-                      </select>
-                    </div>
-                  )}
-
-                  {input.brand_mode === 'custom' && (
-                    <div className="space-y-3">
-                      <div>
-                        <label className="block text-xs font-medium text-gray-600 mb-1">Brand Profile Name</label>
-                        <input
-                          type="text"
-                          value={input.brand_profile_name || ''}
-                          onChange={(e) => setInput(prev => ({ ...prev, brand_profile_name: e.target.value }))}
-                          className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 outline-none text-sm"
-                          placeholder="e.g. Brand Tone v1"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-medium text-gray-600 mb-1">Brand Profile JSON</label>
-                        <textarea
-                          value={input.brand_profile_json || ''}
-                          onChange={(e) => setInput(prev => ({ ...prev, brand_profile_json: e.target.value }))}
-                          rows={6}
-                          spellCheck={false}
-                          placeholder='{"brand_name":"...","positioning":"..."}'
-                          className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 outline-none text-sm font-mono"
-                        />
-                      </div>
-                      <div className="flex items-center justify-end">
-                        <button
-                          type="button"
-                          onClick={handleSaveBrandProfile}
-                          disabled={brandProfileSaving}
-                          className="px-3 py-2 rounded-lg text-white bg-gray-900 hover:bg-gray-800 disabled:opacity-60 text-sm font-medium"
-                        >
-                          {brandProfileSaving ? 'Saving...' : 'Save to Brand Library'}
-                        </button>
-                      </div>
-                    </div>
-                  )}
                 </div>
 
                 <div>
@@ -1045,15 +845,15 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
 
                 <div>
                   <label className="flex items-center gap-2 cursor-pointer p-3 border rounded-lg hover:bg-gray-50 transition-colors">
-                    <input
+                    <input 
                       type="checkbox"
-                      checked={input.reduce_ai_rate}
-                      onChange={(e) => setInput({ ...input, reduce_ai_rate: e.target.checked })}
+                      checked={input.auto_mode}
+                      onChange={(e) => setInput({...input, auto_mode: e.target.checked})}
                       className="w-4 h-4 text-blue-600 rounded focus:ring-blue-500"
                     />
                     <div>
-                      <span className="block text-sm font-medium text-gray-800">Reduce AI Rate</span>
-                      <span className="block text-xs text-gray-500">Deep rewrite the final draft to lower AI detection</span>
+                        <span className="block text-sm font-medium text-gray-800">一键跑通模式</span>
+                        <span className="block text-xs text-gray-500">自动选择第一个选题并生成文章，无需人工干预</span>
                     </div>
                   </label>
                 </div>
@@ -1132,22 +932,96 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
                        <span>Final Result</span>
                        {result && <CheckCircle className="text-green-500 w-5 h-5" />}
                      </div>
-                     <div className="flex-1 p-6 flex flex-col">
-                       {interrupt ? (
-                           <div className="flex flex-col gap-4">
-                               <div className="bg-yellow-50 border border-yellow-200 p-4 rounded-lg text-yellow-800 text-sm flex items-start gap-2">
-                                   <div className="mt-0.5">⚠️</div>
-                                   <div>
-                                       <div className="font-bold">{isUserRevision ? 'Review & Revision' : 'Human Review Required'}</div>
-                                       <div>{interrupt.msg || (isUserRevision ? "Review the draft. If you want changes, enter a prompt and continue." : "Please review and edit the draft below before proceeding.")}</div>
+                      <div className="flex-1 p-6 flex flex-col">
+                        {interrupt ? (
+                            <div className="flex flex-col gap-4">
+                                <div className="bg-yellow-50 border border-yellow-200 p-4 rounded-lg text-yellow-800 text-sm flex items-start gap-2">
+                                    <div className="mt-0.5">⚠️</div>
+                                    <div>
+                                        <div className="font-bold">{isTopicSelectionInterrupt(interrupt) ? '选题选择' : isPublishConfirmationInterrupt(interrupt) ? '发布确认' : isUserRevision ? 'Review & Revision' : 'Human Review Required'}</div>
+                                        <div>{interrupt.msg || (isPublishConfirmationInterrupt(interrupt) ? "文章和配图已准备就绪，请确认是否发布。" : isUserRevision ? "Review the draft. If you want changes, enter a prompt and continue." : "Please review and edit the draft below before proceeding.")}</div>
+                                    </div>
+                                </div>
+                                
+                               {isTopicSelectionInterrupt(interrupt) ? (
+                                 <div className="flex flex-col gap-4">
+                                   <div className="space-y-3">
+                                     {(interrupt.candidate_topics || []).map((topic: any, idx: number) => (
+                                       <div
+                                         key={idx}
+                                         onClick={() => setSelectedTopicIndex(idx)}
+                                         className={`p-4 border rounded-lg cursor-pointer transition-all ${
+                                           selectedTopicIndex === idx
+                                             ? 'border-blue-500 bg-blue-50 ring-2 ring-blue-200'
+                                             : 'border-gray-200 hover:border-blue-300 hover:bg-gray-50'
+                                         }`}
+                                       >
+                                         <h3 className="font-bold text-gray-800 mb-2">{idx + 1}. {topic.title}</h3>
+                                         <p className="text-sm text-gray-600">{topic.summary}</p>
+                                         {topic.eeat_focus && (
+                                           <div className="mt-2 text-xs text-blue-600">
+                                             <span className="px-2 py-1 bg-blue-100 rounded">E-E-A-T: {topic.eeat_focus}</span>
+                                           </div>
+                                         )}
+                                       </div>
+                                     ))}
                                    </div>
-                               </div>
-                               
-                              {isUserRevision ? (
-                                <div className="flex flex-col gap-4">
-                                  <div className="flex flex-col">
-                                    <label className="block text-sm font-medium text-gray-700 mb-2">修改要求（可选）</label>
-                                    <textarea
+                                   <div className="flex justify-end">
+                                     <button
+                                       onClick={() => {
+                                         const selectedTopic = (interrupt.candidate_topics || [])[selectedTopicIndex];
+                                         if (selectedTopic) {
+                                           handleTopicSelection(selectedTopic);
+                                         }
+                                       }}
+                                       className="bg-green-600 text-white px-6 py-2 rounded-lg hover:bg-green-700 transition-colors font-medium flex items-center gap-2 shadow-sm"
+                                     >
+                                       <CheckCircle size={18} />
+                                       确认选择并继续
+                                     </button>
+                                   </div>
+                                 </div>
+                                ) : isPublishConfirmationInterrupt(interrupt) ? (
+                                  <div className="flex flex-col gap-4">
+                                    <MarkdownEditor
+                                      value={interrupt?.final_article || ''}
+                                      onChange={() => {}}
+                                      placeholder="Article preview"
+                                      readOnly={true}
+                                      defaultMode="preview"
+                                      className="h-[520px]"
+                                    />
+                                    {interrupt?.generated_images?.length > 0 && (
+                                      <div>
+                                        <div className="text-sm font-medium text-gray-700 mb-2">配图 ({interrupt.generated_images.length})</div>
+                                        <div className="flex gap-2 overflow-x-auto">
+                                          {interrupt.generated_images.map((img: string, idx: number) => (
+                                            <img key={idx} src={`/api/images/image/${img.split('/').pop()}`} alt={`Generated ${idx + 1}`} className="h-24 rounded border" />
+                                          ))}
+                                        </div>
+                                      </div>
+                                    )}
+                                    <div className="flex justify-end gap-3">
+                                      <button
+                                        onClick={() => handlePublishConfirmResume('cancel')}
+                                        className="bg-gray-200 text-gray-800 px-6 py-2 rounded-lg hover:bg-gray-300 transition-colors font-medium"
+                                      >
+                                        取消发布
+                                      </button>
+                                      <button
+                                        onClick={() => handlePublishConfirmResume('confirm')}
+                                        className="bg-green-600 text-white px-6 py-2 rounded-lg hover:bg-green-700 transition-colors font-medium flex items-center gap-2 shadow-sm"
+                                      >
+                                        <CheckCircle size={18} />
+                                        确认发布
+                                      </button>
+                                    </div>
+                                  </div>
+                                ) : isUserRevision ? (
+                                 <div className="flex flex-col gap-4">
+                                   <div className="flex flex-col">
+                                     <label className="block text-sm font-medium text-gray-700 mb-2">修改要求（可选）</label>
+                                     <textarea
                                       value={userRevisionPrompt}
                                       onChange={(e) => setUserRevisionPrompt(e.target.value)}
                                       placeholder="例如：语气更专业、加一段对比表、补充使用步骤、删掉某段夸张表达…"

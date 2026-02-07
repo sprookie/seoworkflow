@@ -181,6 +181,22 @@ async def linkedin_callback(
     return {"status": "connected", "account_name": account_name}
 
 
+@router.post("/auth/linkedin/disconnect")
+async def disconnect_linkedin(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    conn = (
+        db.query(SocialConnection)
+        .filter(
+            SocialConnection.user_id == current_user.id,
+            SocialConnection.platform == "linkedin",
+        )
+        .first()
+    )
+    if conn:
+        db.delete(conn)
+        db.commit()
+    return {"status": "disconnected"}
+
+
 @router.post("/auth/notion/save")
 async def save_notion_key(
     api_key: str = Form(...),
@@ -219,22 +235,6 @@ async def save_notion_key(
     db.commit()
 
     return {"status": "connected", "account_name": bot_name}
-
-
-@router.post("/auth/linkedin/disconnect")
-async def disconnect_linkedin(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    conn = (
-        db.query(SocialConnection)
-        .filter(
-            SocialConnection.user_id == current_user.id,
-            SocialConnection.platform == "linkedin",
-        )
-        .first()
-    )
-    if conn:
-        db.delete(conn)
-        db.commit()
-    return {"status": "disconnected"}
 
 
 @router.post("/auth/notion/disconnect")

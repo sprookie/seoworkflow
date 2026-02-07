@@ -248,7 +248,45 @@ async def generate(
 ):
     if not API_KEY:
         raise HTTPException(status_code=500, detail="API Key not configured on server")
+    return await _generate_image_core(request, db, current_user, current_org)
 
+
+@router.post("/generate-internal")
+async def generate_internal(
+    request: GenerateRequest,
+    authorization: Optional[str] = Header(None),
+    db: Session = Depends(get_db),
+):
+    """Internal endpoint for LangGraph n9c node. Uses API key auth instead of user session."""
+    internal_key = os.getenv("BACKEND_API_KEY") or os.getenv("OPENROUTER_API_KEY")
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Missing Authorization header")
+    token = authorization.split(" ", 1)[1]
+    if token != internal_key:
+        raise HTTPException(status_code=403, detail="Invalid API key")
+    if not API_KEY:
+        raise HTTPException(status_code=500, detail="API Key not configured on server")
+
+    # Use first user + org as system placeholder (auto-generated images)
+    system_user = db.query(User).first()
+    if not system_user:
+        raise HTTPException(status_code=500, detail="No users in database")
+    system_org = db.query(Organization).filter(Organization.id == system_user.id).first()
+    if not system_org:
+        system_org = db.query(Organization).first()
+    if not system_org:
+        raise HTTPException(status_code=500, detail="No organizations in database")
+
+    return await _generate_image_core(request, db, system_user, system_org)
+
+
+async def _generate_image_core(
+    request: GenerateRequest,
+    db: Session,
+    current_user: User,
+    current_org: Organization,
+):
+    """Shared image generation logic for both user-facing and internal endpoints."""
     try:
         temp_inputs: list[str] = []
         valid_images: list[str] = []

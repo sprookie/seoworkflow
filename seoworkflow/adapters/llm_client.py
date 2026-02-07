@@ -12,9 +12,9 @@ from pydantic import BaseModel, ValidationError
 
 class LLMClient:
     def __init__(
-        self, 
-        llms: Dict[str, Any], 
-        default_provider: str = "deepseek",
+        self,
+        llms: Dict[str, Any],
+        default_provider: str = "openrouter_claude",
     ) -> None:
         self.llms = llms
         self.default_provider = default_provider
@@ -26,24 +26,39 @@ class LLMClient:
         # Load DeepSeek config
         ds_api_key = os.getenv("DEEPSEEK_API_KEY")
         ds_base_url = os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1")
-        
+
         # Load Google config
         google_api_key = os.getenv("GOOGLE_API_KEY")
         google_model_name = os.getenv("GOOGLE_MODEL", "gemini-3-pro-preview")
         google_flash_model_name = os.getenv("GOOGLE_FLASH_MODEL", "google/gemini-3-flash-preview")
         google_translate_model_name = os.getenv("GOOGLE_TRANSLATE_MODEL", "google/gemini-2.0-flash-001")
-        
+
         # Load OpenAI config
         openai_api_key = os.getenv("OPENAI_API_KEY")
         openai_base_url = os.getenv("OPENAI_BASE_URL")
         openai_model_name = os.getenv("OPENAI_MODEL", "gpt-5")
         openai_gpt5mini_model_name = os.getenv("OPENAI_GPT5MINI_MODEL", "openai/gpt-5-mini")
         grok_model_name = os.getenv("GROK_MODEL", "x-ai/grok-4.1-fast")
-        
-        print(f"[DEBUG] LLMClient.create - DeepSeek Key: {'Yes' if ds_api_key else 'No'}, Google Key: {'Yes' if google_api_key else 'No'}, OpenAI Key: {'Yes' if openai_api_key else 'No'}")
+
+        # Load OpenRouter config for Claude
+        openrouter_api_key = os.getenv("OPENROUTER_API_KEY")
+        openrouter_base_url = os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1")
+        openrouter_claude_model = os.getenv("OPENROUTER_CLAUDE_MODEL", "anthropic/claude-4.5-sonnet")
+
+        print(f"[DEBUG] LLMClient.create - DeepSeek Key: {'Yes' if ds_api_key else 'No'}, Google Key: {'Yes' if google_api_key else 'No'}, OpenAI Key: {'Yes' if openai_api_key else 'No'}, OpenRouter Key: {'Yes' if openrouter_api_key else 'No'}")
         
         llms = {}
-        
+
+        # OpenRouter Claude (Default)
+        if openrouter_api_key:
+            llms["openrouter_claude"] = ChatOpenAI(
+                model_name=openrouter_claude_model,
+                api_key=openrouter_api_key,
+                base_url=openrouter_base_url,
+            )
+            # Also register as 'claude' for convenience
+            llms["claude"] = llms["openrouter_claude"]
+
         if ds_api_key:
             # Initialize both Chat and Reasoner models
             llms["deepseek_chat"] = ChatOpenAI(

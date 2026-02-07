@@ -9,6 +9,8 @@ interface AuthContextType {
   login: (token: string, refreshToken: string, username: string) => void;
   logout: () => void;
   isAuthenticated: boolean;
+  sessionExpired: boolean;
+  clearSessionExpired: () => void;
 }
 
 const AuthContext = createContext<AuthContextType>({
@@ -17,12 +19,15 @@ const AuthContext = createContext<AuthContextType>({
   login: () => {},
   logout: () => {},
   isAuthenticated: false,
+  sessionExpired: false,
+  clearSessionExpired: () => {},
 });
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [token, setToken] = useState<string | null>(localStorage.getItem('token'));
   const [refreshToken, setRefreshToken] = useState<string | null>(localStorage.getItem('refresh_token'));
   const [username, setUsername] = useState<string | null>(localStorage.getItem('username'));
+  const [sessionExpired, setSessionExpired] = useState(false);
   const isRefreshingRef = useRef(false);
   const refreshQueueRef = useRef<Array<(t: string | null) => void>>([]);
   const clearUserCache = () => {
@@ -109,12 +114,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                     q.forEach(fn => {
                       try { fn(null); } catch {}
                     });
-                    logout();
+                    logout(true); // 标记为会话过期
                 } finally {
                     isRefreshingRef.current = false;
                 }
             } else {
-                logout();
+                logout(true); // 标记为会话过期
             }
         }
         return Promise.reject(error);
@@ -144,7 +149,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                   // If check fails (e.g. 401), logout will be triggered by interceptor
                   // But we can also be explicit here just in case
                   console.error("Token validation failed", err);
-                  logout();
+                  // Don't call logout here - interceptor will handle it
               }
           }
       };
@@ -160,7 +165,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setUsername(newUsername);
   };
 
-  const logout = () => {
+  const logout = (expired = false) => {
     const currentRefreshToken = localStorage.getItem('refresh_token');
     const payload = currentRefreshToken ? { refresh_token: currentRefreshToken } : undefined;
     axios.post('/api/images/auth/logout', payload).catch(() => {});
@@ -168,10 +173,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setToken(null);
     setRefreshToken(null);
     setUsername(null);
+    if (expired) {
+      setSessionExpired(true);
+    }
+  };
+
+  const clearSessionExpired = () => {
+    setSessionExpired(false);
   };
 
   return (
-    <AuthContext.Provider value={{ token, username, login, logout, isAuthenticated: !!token }}>
+    <AuthContext.Provider value={{ token, username, login, logout, isAuthenticated: !!token, sessionExpired, clearSessionExpired }}>
       {children}
     </AuthContext.Provider>
   );

@@ -35,3 +35,9 @@ app.include_router(api_router)
 def read_root():
     return {"message": "Image Studio API is running"}
 
+
+@app.get("/healthz")
+def health_check():
+    """健康检查端点 - 用于容器健康检查和负载均衡"""
+    return {"status": "healthy", "service": "seo-workflow-backend"}
+

@@ -106,16 +106,93 @@ The system consists of three main components:
     *   Runs on port `8123`.
     *   Manages the AI content generation state machine.
 
-## 📦 Deployment (Docker)
+## 📦 Deployment
 
-To deploy to a server:
+### 开发环境 (Docker)
 
-1.  Copy the entire project folder to the server.
-2.  Ensure `.env` is configured.
-3.  Run:
-    ```bash
-    docker-compose up -d
-    ```
+```bash
+# 使用开发配置启动
+docker-compose up -d
+```
+
+### 生产环境部署
+
+生产环境使用独立的配置文件，具有以下优化：
+- **服务拆分**：Backend 与 LangGraph 独立容器，便于扩容与故障隔离
+- **静态托管**：前端使用 Nginx 托管静态文件，性能更优
+- **网络隔离**：Redis/PostgreSQL 不对外暴露端口
+- **健康检查**：所有服务配置健康检查与自动恢复
+- **资源限制**：配置内存限制防止 OOM
+
+#### 1. 环境配置
+
+```bash
+# 复制环境变量模板
+cp .env.example .env
+
+# 编辑 .env 填写必要配置
+# 必须设置: SECRET_KEY, GOOGLE_API_KEY, CORS_ORIGINS
+# 推荐设置: POSTGRES_PASSWORD (生产环境请使用强密码)
+```
+
+#### 2. 启动服务
+
+```bash
+# 构建并启动生产环境
+docker-compose -f docker-compose.prod.yml up -d --build
+
+# 查看服务状态
+docker-compose -f docker-compose.prod.yml ps
+
+# 查看日志
+docker-compose -f docker-compose.prod.yml logs -f
+```
+
+#### 3. 健康检查
+
+```bash
+# 检查后端服务
+curl http://localhost:8001/healthz
+
+# 检查前端 (通过 Caddy)
+curl -I https://your-domain.com
+```
+
+#### 4. 服务管理
+
+```bash
+# 重启单个服务
+docker-compose -f docker-compose.prod.yml restart backend
+
+# 扩容 Worker
+docker-compose -f docker-compose.prod.yml up -d --scale worker=3
+
+# 停止所有服务
+docker-compose -f docker-compose.prod.yml down
+
+# 清理数据卷 (谨慎操作)
+docker-compose -f docker-compose.prod.yml down -v
+```
+
+#### 5. 生产环境文件说明
+
+| 文件 | 说明 |
+|------|------|
+| `docker-compose.prod.yml` | 生产环境编排配置 |
+| `Dockerfile.backend.prod` | 后端生产镜像 (不挂载源码) |
+| `Dockerfile.langgraph` | LangGraph 独立镜像 |
+| `frontend/Dockerfile.prod` | 前端 Nginx 静态托管镜像 |
+| `frontend/nginx.conf` | Nginx 配置 |
+| `Caddyfile.prod` | 生产环境 Caddy 反代配置 |
+| `.env.example` | 环境变量模板 |
+
+#### 6. 安全建议
+
+- **SECRET_KEY**: 使用 `python -c "import secrets; print(secrets.token_hex(32))"` 生成
+- **POSTGRES_PASSWORD**: 生产环境使用强密码
+- **CORS_ORIGINS**: 仅允许实际域名
+- **防火墙**: 仅开放 80/443 端口
+- **HTTPS**: Caddy 自动配置 Let's Encrypt 证书
 
 ## 🔧 Troubleshooting
 

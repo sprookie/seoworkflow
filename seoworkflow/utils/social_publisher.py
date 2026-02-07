@@ -337,7 +337,7 @@ async def publish_to_linkedin(access_token: str, text: str, image_path: str = No
         if resp.status_code != 200:
             logger.error(f"Failed to get LinkedIn user info: {resp.text}")
             return False
-            
+
         user_sub = resp.json().get("sub")
         author_urn = f"urn:li:person:{user_sub}"
 
@@ -361,7 +361,7 @@ async def publish_to_linkedin(access_token: str, text: str, image_path: str = No
                 upload_data = reg_resp.json()
                 upload_url = upload_data['value']['uploadMechanism']['com.linkedin.digitalmedia.uploading.MediaUploadHttpRequest']['uploadUrl']
                 image_asset = upload_data['value']['asset']
-                
+
                 # Step 2b: Upload Binary
                 with open(image_path, "rb") as f:
                     await client.put(upload_url, content=f.read(), headers={"Authorization": f"Bearer {access_token}"})
@@ -370,7 +370,7 @@ async def publish_to_linkedin(access_token: str, text: str, image_path: str = No
 
         # 3. Create Post (UGC Post)
         post_url = "https://api.linkedin.com/v2/ugcPosts"
-        
+
         share_content = {
             "shareCommentary": {
                 "text": text
@@ -399,7 +399,7 @@ async def publish_to_linkedin(access_token: str, text: str, image_path: str = No
         }
 
         post_resp = await client.post(post_url, json=post_body, headers={"Authorization": f"Bearer {access_token}"})
-        
+
         if post_resp.status_code in [200, 201]:
             logger.info("Successfully published to LinkedIn")
             return True

@@ -7,8 +7,15 @@ const LoginPage: React.FC = () => {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
-  const { login } = useAuth();
+  const { login, sessionExpired, clearSessionExpired } = useAuth();
   const navigate = useNavigate();
+
+  // 清除会话过期标记当用户开始输入
+  const handleInputChange = () => {
+    if (sessionExpired) {
+      clearSessionExpired();
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -30,6 +37,11 @@ const LoginPage: React.FC = () => {
     <div className="flex items-center justify-center h-screen bg-gray-100">
       <div className="bg-white p-8 rounded-xl shadow-md w-96">
         <h2 className="text-2xl font-bold mb-6 text-center text-gray-800">Login</h2>
+        {sessionExpired && (
+          <div className="bg-yellow-50 text-yellow-700 p-3 rounded mb-4 text-sm border border-yellow-200">
+            Your session has expired. Please log in again.
+          </div>
+        )}
         {error && <div className="bg-red-50 text-red-500 p-3 rounded mb-4 text-sm">{error}</div>}
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
@@ -38,7 +50,7 @@ const LoginPage: React.FC = () => {
               type="text" 
               className="w-full border p-2 rounded mt-1"
               value={username}
-              onChange={e => setUsername(e.target.value)}
+              onChange={e => { setUsername(e.target.value); handleInputChange(); }}
               required
             />
           </div>
@@ -48,7 +60,7 @@ const LoginPage: React.FC = () => {
               type="password" 
               className="w-full border p-2 rounded mt-1"
               value={password}
-              onChange={e => setPassword(e.target.value)}
+              onChange={e => { setPassword(e.target.value); handleInputChange(); }}
               required
             />
           </div>

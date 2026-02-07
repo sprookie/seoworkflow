@@ -62,7 +62,9 @@ if get_langgraph_client:
 
 _THREAD_STATE_CACHE: Dict[str, Dict[str, Any]] = {}
 _THREAD_STATE_LOCKS: Dict[str, asyncio.Lock] = {}
-_THREAD_RECENT_RESUMES: Dict[str, float] = {}
+# 追踪最近的 resume run，用于正确判断是否抑制 interrupt
+# 格式: { thread_id: {"run_id": str, "created_at": float} }
+_THREAD_PENDING_RESUME: Dict[str, Dict[str, Any]] = {}
 
 _PUBLISH_TASKS_INMEM: Dict[str, Dict[str, Any]] = {}
 
@@ -297,26 +299,22 @@ class WorkflowStartRequest(BaseModel):
     thread_id: str
     product_name: str
     main_keyword: str
-    target_url: Optional[str] = None
     country: str
     language: str
     priority: str = "普通"
     user_revision_prompt: Optional[str] = None
-    model_provider: Optional[str] = "deepseek"
-    app_type: Optional[str] = "seo_blog"
-    brand_profile_id: Optional[int] = None
-    brand_profile: Optional[Dict[str, Any]] = None
-    auto_brand_profile: bool = False
-    linkedin_competitors: Optional[List[str]] = None
-    target_audience_persona: Optional[str] = None
+    model_provider: Optional[str] = "openrouter_claude"
     auto_generate_images: bool = False
-    reduce_ai_rate: bool = True
+    auto_mode: bool = False
+    image_model_name: Optional[str] = "google/gemini-3-pro-image-preview"
 
 
 class WorkflowResumeRequest(BaseModel):
     thread_id: str
     final_article: Optional[str] = None
     user_revision_prompt: Optional[str] = None
+    selected_topic: Optional[Dict[str, Any]] = None
+    action: Optional[str] = None  # "confirm" / "cancel" for publish_confirmation
 
 
 class WorkflowStopRequest(BaseModel):
@@ -362,48 +360,28 @@ async def start_workflow(
     db_thread.status = "running"
     db.commit()
 
-    resolved_brand_profile = None
-    if req.brand_profile_id is not None:
-        bp = db.query(BrandProfile).filter(BrandProfile.id == req.brand_profile_id).first()
-        if not bp:
-            raise HTTPException(status_code=404, detail="Brand profile not found")
-        is_owner = bp.organization_id == current_org.id or (bp.organization_id is None and bp.user_id == current_user.id)
-        if not is_owner:
-            raise HTTPException(status_code=403, detail="Not authorized")
-        try:
-            resolved_brand_profile = json.loads(bp.profile_json) if bp.profile_json else {}
-        except Exception:
-            resolved_brand_profile = {}
-    elif req.brand_profile is not None:
-        resolved_brand_profile = req.brand_profile
-
     language_norm = (req.language or "").strip()
     if not language_norm:
         language_norm = "en"
     language_norm = language_norm.lower()
 
-    provider_norm = (req.model_provider or "deepseek").strip().lower()
-    allowed_providers = {"deepseek", "deepseek_chat", "openai", "openai_gpt5mini", "google", "google_flash", "grok"}
+    provider_norm = (req.model_provider or "openrouter_claude").strip().lower()
+    allowed_providers = {"openrouter_claude", "claude", "deepseek", "deepseek_chat", "openai", "openai_gpt5mini", "google", "google_flash", "grok"}
     if provider_norm not in allowed_providers:
-        provider_norm = "deepseek"
+        provider_norm = "openrouter_claude"
 
     input_state = {
         "schema_version": 1,
         "product_name": req.product_name,
         "main_keyword": req.main_keyword,
-        "target_url": req.target_url,
         "country": req.country,
         "language": language_norm,
         "priority": req.priority,
         "user_revision_prompt": req.user_revision_prompt,
         "model_provider": provider_norm,
-        "app_type": req.app_type,
-        "brand_profile": resolved_brand_profile,
-        "auto_brand_profile": req.auto_brand_profile,
-        "linkedin_competitors": req.linkedin_competitors,
-        "target_audience_persona": req.target_audience_persona,
         "auto_generate_images": req.auto_generate_images,
-        "reduce_ai_rate": req.reduce_ai_rate,
+        "auto_mode": req.auto_mode,
+        "image_model_name": req.image_model_name,
     }
 
     assistant_id = await get_assistant_id_by_graph("seo_workflow")
@@ -564,23 +542,57 @@ async def _compute_workflow_state_snapshot(thread_id: str, current_user: User, c
                     values=values,
                 )
 
-            resume_ts = _THREAD_RECENT_RESUMES.get(thread_id)
-            if resume_ts is not None:
-                if now - resume_ts >= 10.0:
-                    _THREAD_RECENT_RESUMES.pop(thread_id, None)
-                elif interrupt_value is not None:
-                    interrupt_value = None
-
-            latest_run = None
+            # 获取 runs 列表
+            runs_list = []
             try:
-                runs = _normalize_runs(await lg_client.runs.list(thread_id=thread_id))
-                latest_run = _pick_latest_run(runs)
+                runs_list = _normalize_runs(await lg_client.runs.list(thread_id=thread_id))
             except Exception:
-                latest_run = None
+                runs_list = []
 
-            if latest_run:
-                db_thread.run_id = latest_run.get("run_id") or latest_run.get("id") or db_thread.run_id
-                db_thread.run_status = latest_run.get("status") or db_thread.run_status
+            # 检查是否有 pending resume run
+            pending_resume = _THREAD_PENDING_RESUME.get(thread_id)
+            pending_run_id = pending_resume.get("run_id") if pending_resume else None
+            pending_created_at = pending_resume.get("created_at", 0) if pending_resume else 0
+            
+            # 如果有 pending resume run，优先检查它的状态
+            target_run = None
+            if pending_run_id and runs_list:
+                # 在 runs 列表中找到 pending resume run
+                for r in runs_list:
+                    rid = r.get("run_id") or r.get("id")
+                    if rid == pending_run_id:
+                        target_run = r
+                        break
+            
+            # 如果没找到 pending run 或没有 pending run，使用最新的 run
+            if not target_run and runs_list:
+                target_run = _pick_latest_run(runs_list)
+            
+            if target_run:
+                db_thread.run_id = target_run.get("run_id") or target_run.get("id") or db_thread.run_id
+                db_thread.run_status = target_run.get("status") or db_thread.run_status
+            
+            run_status_lower = str(db_thread.run_status or "").lower()
+            
+            # 关键修复：基于 pending resume run 的状态来决定是否抑制 interrupt
+            # 加入时间窗口保护：resume 后 10 秒内一律抑制旧 interrupt
+            if pending_run_id:
+                try:
+                    time_since_resume = asyncio.get_event_loop().time() - pending_created_at
+                except Exception:
+                    time_since_resume = 0
+                
+                # Case 1: 在时间窗口内，或 run 仍在执行 → 抑制旧 interrupt
+                if time_since_resume < 10.0 or run_status_lower in ("pending", "running"):
+                    if interrupt_value is not None:
+                        print(f"[DEBUG] Suppressing interrupt (pending_run={pending_run_id}, run_status={run_status_lower}, time_since={time_since_resume:.1f}s, thread={thread_id})")
+                        interrupt_value = None
+                else:
+                    # Case 2: 时间窗口过了且 run 不在执行 → 清除 pending，允许新 interrupt
+                    _THREAD_PENDING_RESUME.pop(thread_id, None)
+                    print(f"[DEBUG] Cleared pending resume (run_id={pending_run_id}, final_status={run_status_lower}, time={time_since_resume:.1f}s, thread={thread_id})")
+            elif interrupt_value is not None:
+                print(f"[DEBUG] Showing interrupt (no pending resume, run_status={run_status_lower}, thread={thread_id})")
 
             derived_status = _derive_status(db_thread.status, db_thread.run_status, interrupt_value)
             if derived_status == "completed" and len(next_steps) > 0:
@@ -714,20 +726,33 @@ async def resume_workflow(
         resume_input["final_article"] = req.final_article
     if req.user_revision_prompt is not None:
         resume_input["user_revision_prompt"] = req.user_revision_prompt
+    if req.selected_topic is not None:
+        resume_input["selected_topic"] = req.selected_topic
+    if req.action is not None:
+        resume_input["action"] = req.action
     if not resume_input:
         raise HTTPException(status_code=400, detail="No resume payload provided")
 
     try:
         run = await lg_client.runs.create(thread_id=req.thread_id, assistant_id=assistant_id, command={"resume": resume_input})
         db_thread.status = "running"
-        db_thread.run_id = run.get("run_id") or run.get("id")
+        new_run_id = run.get("run_id") or run.get("id")
+        db_thread.run_id = new_run_id
         db_thread.run_status = run.get("status") or "running"
         db_thread.last_state_updated_at = datetime.utcnow()
         db.commit()
+        
+        # 记录这个 resume run，用于后续状态检查时正确抑制 interrupt
         try:
-            _THREAD_RECENT_RESUMES[req.thread_id] = asyncio.get_event_loop().time()
+            _THREAD_PENDING_RESUME[req.thread_id] = {
+                "run_id": new_run_id,
+                "created_at": asyncio.get_event_loop().time()
+            }
         except Exception:
-            _THREAD_RECENT_RESUMES[req.thread_id] = 0.0
+            _THREAD_PENDING_RESUME[req.thread_id] = {"run_id": new_run_id, "created_at": 0.0}
+        print(f"[DEBUG] Resume created run_id={new_run_id} for thread={req.thread_id}")
+        
+        # 清除状态缓存，确保下次获取最新状态
         _THREAD_STATE_CACHE.pop(req.thread_id, None)
         return {"status": "resumed", "run_status": db_thread.run_status, "run_id": db_thread.run_id}
     except Exception as e:
