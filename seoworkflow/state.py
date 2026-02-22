@@ -23,6 +23,8 @@ class BlogState(TypedDict, total=False):
     schema_version: int
     task_id: str
     client_id: Optional[str]
+    user_id: Optional[int]
+    organization_id: Optional[int]
     main_keyword: Optional[str]
     country: Optional[str]
     language: Optional[str]
@@ -44,6 +46,7 @@ class BlogState(TypedDict, total=False):
     publish_info: Dict[str, Any]
     user_revision_prompt: Optional[str]
     selected_topic: Optional[Dict[str, Any]]
+    conversation_history: Optional[List[Dict[str, str]]]
     logs: Annotated[List[str], deduplicate_merge]
 
 

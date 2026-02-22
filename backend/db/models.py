@@ -17,6 +17,7 @@ class Organization(Base):
     threads = relationship("Thread", back_populates="organization")
     images = relationship("Image", back_populates="organization")
     brand_profiles = relationship("BrandProfile", back_populates="organization")
+    social_campaigns = relationship("SocialCampaign", back_populates="organization")
 
 
 class OrganizationMember(Base):
@@ -47,6 +48,7 @@ class User(Base):
     memberships = relationship("OrganizationMember", back_populates="user")
     brand_profiles = relationship("BrandProfile", back_populates="user")
     refresh_sessions = relationship("RefreshSession", back_populates="user")
+    social_campaigns = relationship("SocialCampaign", back_populates="user")
 
 
 class RefreshSession(Base):
@@ -129,3 +131,51 @@ class BrandProfile(Base):
 
     user = relationship("User", back_populates="brand_profiles")
     organization = relationship("Organization", back_populates="brand_profiles")
+
+
+# ─────────────────────────── Social Media Campaign ───────────────────────────
+
+class SocialCampaign(Base):
+    """一次社媒 Agent 任务：上传素材包 → AI 生成帖子 → 排期发布"""
+
+    __tablename__ = "social_campaigns"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"))
+    organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=True)
+    name = Column(String, index=True)
+    # "pending" | "running" | "done" | "error"
+    status = Column(String, default="pending")
+    # Agent 运行日志（追加文本）
+    agent_log = Column(Text, nullable=True)
+    # 解压后的素材目录路径
+    material_dir = Column(String, nullable=True)
+    # 品牌上下文 JSON（agent 提取后存储）
+    brand_context_json = Column(Text, nullable=True)
+    # 目标平台（逗号分隔）
+    target_platforms = Column(String, default="linkedin")
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    user = relationship("User", back_populates="social_campaigns")
+    organization = relationship("Organization", back_populates="social_campaigns")
+    posts = relationship("ScheduledPost", back_populates="campaign", cascade="all, delete-orphan")
+
+
+class ScheduledPost(Base):
+    """由 Agent 生成并排期的单条社媒帖子"""
+
+    __tablename__ = "scheduled_posts"
+
+    id = Column(Integer, primary_key=True, index=True)
+    campaign_id = Column(Integer, ForeignKey("social_campaigns.id"))
+    platform = Column(String)          # linkedin / twitter / weibo …
+    content = Column(Text)             # 帖子正文
+    # "draft" | "queued" | "published" | "failed"
+    status = Column(String, default="draft")
+    scheduled_at = Column(DateTime, nullable=True)   # 排期发布时间
+    published_at = Column(DateTime, nullable=True)   # 实际发布时间
+    publish_result = Column(Text, nullable=True)     # 发布结果 JSON
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    campaign = relationship("SocialCampaign", back_populates="posts")

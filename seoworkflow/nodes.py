@@ -3,6 +3,7 @@ import asyncio
 import uuid
 from typing import Any, Dict, List, Optional
 
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langgraph.types import interrupt
 
 from seoworkflow.state import BlogState, GraphContext
@@ -14,6 +15,11 @@ from seoworkflow.prompts import (
     ANALYZE_IMAGES_PROMPT,
 )
 
+# System prompt establishing the LLM's role across the entire workflow conversation
+_WORKFLOW_SYSTEM_PROMPT = """你是一名资深SEO内容策略专家和写作专家，拥有10年Google SEO实战经验，精通E-E-A-T原则。
+你将协助用户完成从选题→生文→修改的完整SEO博客创作流程。
+请保持整个对话中风格和上下文的一致性，每一步都基于之前的讨论来推进。"""
+
 
 def _has_value(data: Any) -> bool:
     if data is None:
@@ -21,6 +27,38 @@ def _has_value(data: Any) -> bool:
     if isinstance(data, (str, list, dict, set, tuple)):
         return len(data) > 0
     return True
+
+
+def _serialize_messages(messages: List[Any]) -> List[Dict[str, str]]:
+    """Serialize langchain message objects to dicts for state storage."""
+    result = []
+    for msg in messages:
+        if isinstance(msg, SystemMessage):
+            result.append({"role": "system", "content": msg.content})
+        elif isinstance(msg, AIMessage):
+            result.append({"role": "assistant", "content": msg.content})
+        elif isinstance(msg, HumanMessage):
+            result.append({"role": "user", "content": msg.content})
+        elif isinstance(msg, dict):
+            result.append(msg)
+    return result
+
+
+def _deserialize_messages(history: Optional[List[Dict[str, str]]]) -> List[Any]:
+    """Deserialize dicts from state back to langchain message objects."""
+    if not history:
+        return []
+    messages: List[Any] = []
+    for msg in history:
+        role = msg.get("role", "user")
+        content = msg.get("content", "")
+        if role == "system":
+            messages.append(SystemMessage(content=content))
+        elif role == "assistant":
+            messages.append(AIMessage(content=content))
+        else:
+            messages.append(HumanMessage(content=content))
+    return messages
 
 
 def parse_json_output(text: str) -> Any:
@@ -116,40 +154,45 @@ async def n0_create_task(state: BlogState) -> BlogState:
 async def n4_generate_candidates(state: BlogState, runtime) -> BlogState:
     """Generate 10 topic candidates based on user input."""
     auto_mode = state.get("auto_mode", False)
-    
+
     # Check if we have a selected_topic from resume
     if state.get("selected_topic"):
         return {
             "final_topic": state["selected_topic"],
             "logs": ["n4_选题生成(用户已选择)"]
         }
-    
+
     # Check if we already have final_topic
     if _has_value(state.get("final_topic")):
         return {"logs": ["n4_选题生成(已完成)"]}
-    
+
     # Check if we already have candidates (from previous run)
     existing_candidates = state.get("candidate_topics", [])
-    
+    prior_msgs = _deserialize_messages(state.get("conversation_history"))
+
     if not existing_candidates:
-        # Generate new candidates
         client = await _get_client(runtime)
         provider = _get_provider(state, reasoner=False)
-        
+
         prompt = GENERATE_CANDIDATES_PROMPT.format(
             product_name=state.get("product_name", ""),
             main_keyword=state.get("main_keyword", ""),
             country=state.get("country", "US"),
             language=state.get("language", "en")
         )
-        
+
         lang_inst = _get_language_instruction(state)
-        
-        raw_resp = await client.one_step_chat(
-            [{"role": "user", "content": f"{prompt}\n\n{lang_inst}"}],
-            provider=provider
-        )
-        
+        user_content = f"{prompt}\n\n{lang_inst}"
+
+        # Build messages: SystemMessage (role) + prior context + this request
+        messages = [SystemMessage(content=_WORKFLOW_SYSTEM_PROMPT)] + prior_msgs + [HumanMessage(content=user_content)]
+
+        raw_resp = await client.one_step_chat(messages, provider=provider)
+
+        # Save full conversation so far (without system - it's always prepended)
+        prior_msgs.append(HumanMessage(content=user_content))
+        prior_msgs.append(AIMessage(content=raw_resp))
+
         parsed = parse_json_output(raw_resp)
         candidates = []
         if isinstance(parsed, list):
@@ -158,16 +201,19 @@ async def n4_generate_candidates(state: BlogState, runtime) -> BlogState:
             candidates = parsed["items"]
     else:
         candidates = existing_candidates
-    
+
     # Auto mode: select first topic automatically
     if auto_mode:
         final_topic = candidates[0] if candidates else {}
+        selection_content = f"用户选择了选题：{json.dumps(final_topic, ensure_ascii=False, default=str)}"
+        prior_msgs.append(HumanMessage(content=selection_content))
         return {
             "candidate_topics": candidates,
             "final_topic": final_topic,
+            "conversation_history": _serialize_messages(prior_msgs),
             "logs": ["n4_选题生成(自动模式)"]
         }
-    
+
     # Manual mode: let user select topic via interrupt
     resp = interrupt(
         {
@@ -176,34 +222,37 @@ async def n4_generate_candidates(state: BlogState, runtime) -> BlogState:
             "msg": "请从以下10个选题中选择最满意的一个，系统将根据您的选择生成文章。",
         }
     )
-    
-    # When resumed, resp will contain selected_topic
+
     selected_topic = None
     if isinstance(resp, dict):
         selected_topic = resp.get("selected_topic")
-    
+
     if not selected_topic and candidates:
-        # Default to first if no selection provided
         selected_topic = candidates[0]
-    
+
+    # Record the selection as a HumanMessage
+    selection_content = f"用户选择了选题：{json.dumps(selected_topic, ensure_ascii=False, default=str)}"
+    prior_msgs.append(HumanMessage(content=selection_content))
+
     return {
         "candidate_topics": candidates,
         "final_topic": selected_topic,
+        "conversation_history": _serialize_messages(prior_msgs),
         "logs": ["n4_选题生成(用户选择)"]
     }
 
 
 async def n8_generate_draft(state: BlogState, runtime) -> BlogState:
-    """Generate article draft directly from selected topic."""
+    """Generate article draft, continuing the multi-turn conversation from topic selection."""
     if _has_value(state.get("draft_en")):
         return {"logs": ["n8_生文"]}
-    
+
     client = await _get_client(runtime)
     provider = _get_provider(state, reasoner=False)
-    
+    prior_msgs = _deserialize_messages(state.get("conversation_history"))
+
     final_topic = state.get("final_topic", {})
-    
-    # Format prompt with topic info
+
     prompt = GENERATE_DRAFT_PROMPT.format(
         title=final_topic.get("title", ""),
         main_keyword=state.get("main_keyword", ""),
@@ -212,19 +261,24 @@ async def n8_generate_draft(state: BlogState, runtime) -> BlogState:
         country=state.get("country", "US"),
         language=state.get("language", "en")
     )
-    
+
     lang_inst = _get_language_instruction(state)
-    
-    raw_resp = await client.one_step_chat(
-        [{"role": "user", "content": f"{prompt}\n\n{lang_inst}"}],
-        provider=provider
-    )
-    
+    user_content = f"{prompt}\n\n{lang_inst}"
+
+    # SystemMessage + full prior conversation + this request
+    messages = [SystemMessage(content=_WORKFLOW_SYSTEM_PROMPT)] + prior_msgs + [HumanMessage(content=user_content)]
+
+    raw_resp = await client.one_step_chat(messages, provider=provider)
+
+    prior_msgs.append(HumanMessage(content=user_content))
+    prior_msgs.append(AIMessage(content=raw_resp))
+
     content_md = raw_resp.strip()
-    
+
     return {
-        "draft_en": content_md, 
-        "draft_en_raw": raw_resp, 
+        "draft_en": content_md,
+        "draft_en_raw": raw_resp,
+        "conversation_history": _serialize_messages(prior_msgs),
         "logs": ["n8_生文"]
     }
 
@@ -261,21 +315,26 @@ async def n9b_user_prompt_revision(state: BlogState, runtime) -> BlogState:
         print("[n9b] No revision prompt provided, using original draft")
         return {"draft_v3": draft, "logs": ["n9b_用户修改(无修改-使用原文)"]}
 
-    # User provided revision prompt - call LLM to regenerate
+    # User provided revision prompt - continue multi-turn conversation
     client = await _get_client(runtime)
     provider = _get_provider(state, reasoner=False)
+    prior_msgs = _deserialize_messages(state.get("conversation_history"))
 
-    data = {
-        "draft": draft,
-        "prompt": prompt_user,
+    user_content = f"用户对文章提出了以下修改要求，请基于你之前生成的文章进行修改：\n\n修改要求：{prompt_user}\n\n请直接输出修改后的完整Markdown文章。保持原有的E-E-A-T风格、SEO优化结构和整体语气。"
+
+    # SystemMessage + full prior conversation + revision request
+    messages = [SystemMessage(content=_WORKFLOW_SYSTEM_PROMPT)] + prior_msgs + [HumanMessage(content=user_content)]
+
+    raw_resp = await client.one_step_chat(messages, provider=provider)
+
+    prior_msgs.append(HumanMessage(content=user_content))
+    prior_msgs.append(AIMessage(content=raw_resp))
+
+    return {
+        "draft_v3": raw_resp,
+        "conversation_history": _serialize_messages(prior_msgs),
+        "logs": ["n9b_用户修改(已应用)"],
     }
-
-    raw_resp = await client.one_step_chat(
-        [{"role": "user", "content": f"{USER_REVISION_PROMPT}\n\nInput Data:\n{json.dumps(data, ensure_ascii=False, default=str)}"}],
-        provider=provider
-    )
-
-    return {"draft_v3": raw_resp, "logs": ["n9b_用户修改(已应用)"]}
 
 
 async def n9c_auto_generate_images(state: BlogState, runtime) -> BlogState:
@@ -342,6 +401,8 @@ async def n9c_auto_generate_images(state: BlogState, runtime) -> BlogState:
                         "prompt": prompt_text,
                         "model_name": image_model,
                         "input_images": [],
+                        "user_id": state.get("user_id"),
+                        "organization_id": state.get("organization_id"),
                     },
                     headers={"Authorization": f"Bearer {api_key}"},
                 )

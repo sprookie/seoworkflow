@@ -168,6 +168,8 @@ class GenerateRequest(BaseModel):
     model_name: Optional[str] = "google/gemini-3-pro-image-preview"
     input_images: Optional[List[str]] = []
     aspect_ratio: Optional[str] = None
+    user_id: Optional[int] = None
+    organization_id: Optional[int] = None
 
 
 def _if_none_match_matches(if_none_match_value: Optional[str], etag: str) -> bool:
@@ -267,17 +269,18 @@ async def generate_internal(
     if not API_KEY:
         raise HTTPException(status_code=500, detail="API Key not configured on server")
 
-    # Use first user + org as system placeholder (auto-generated images)
-    system_user = db.query(User).first()
-    if not system_user:
-        raise HTTPException(status_code=500, detail="No users in database")
-    system_org = db.query(Organization).filter(Organization.id == system_user.id).first()
-    if not system_org:
-        system_org = db.query(Organization).first()
-    if not system_org:
-        raise HTTPException(status_code=500, detail="No organizations in database")
+    # Resolve real user/org from request (passed from LangGraph state)
+    if request.user_id and request.organization_id:
+        real_user = db.query(User).filter(User.id == request.user_id).first()
+        real_org = db.query(Organization).filter(Organization.id == request.organization_id).first()
+    else:
+        real_user = None
+        real_org = None
 
-    return await _generate_image_core(request, db, system_user, system_org)
+    if not real_user or not real_org:
+        raise HTTPException(status_code=400, detail="user_id and organization_id are required for internal image generation")
+
+    return await _generate_image_core(request, db, real_user, real_org)
 
 
 async def _generate_image_core(

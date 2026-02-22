@@ -382,6 +382,8 @@ async def start_workflow(
         "auto_generate_images": req.auto_generate_images,
         "auto_mode": req.auto_mode,
         "image_model_name": req.image_model_name,
+        "user_id": current_user.id,
+        "organization_id": current_org.id,
     }
 
     assistant_id = await get_assistant_id_by_graph("seo_workflow")

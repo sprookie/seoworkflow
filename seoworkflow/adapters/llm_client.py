@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional, Type
 from langchain.agents import create_agent
 from langchain_openai import ChatOpenAI
 
-from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from pydantic import BaseModel, ValidationError
 
 class LLMClient:
@@ -134,6 +134,8 @@ class LLMClient:
                 content = msg.get("content", "")
                 if role == "system":
                     normalized.append(SystemMessage(content=content))
+                elif role == "assistant":
+                    normalized.append(AIMessage(content=content))
                 else:
                     normalized.append(HumanMessage(content=content))
             else:
@@ -247,6 +249,8 @@ class LLMClient:
                 content = msg.get("content", "")
                 if role == "system":
                     normalized.append(SystemMessage(content=content))
+                elif role == "assistant":
+                    normalized.append(AIMessage(content=content))
                 else:
                     normalized.append(HumanMessage(content=content))
             else:
@@ -254,6 +258,8 @@ class LLMClient:
                 content = getattr(msg, "content", str(msg))
                 if role == "system":
                     normalized.append(SystemMessage(content=content))
+                elif role == "assistant":
+                    normalized.append(AIMessage(content=content))
                 else:
                     normalized.append(HumanMessage(content=content))
         return await agent.ainvoke({"messages": normalized})
