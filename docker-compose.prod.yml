@@ -68,6 +68,7 @@ services:
       - POSTGRES_URI=postgresql+psycopg://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/seoworkflow
       - REDIS_URL=redis://redis:6379/0
       - LANGGRAPH_URL=http://langgraph:8123
+      - SOCIAL_AGENT_MECO_ARCHIVE=/tmp/meco材料.zip
       # S3 图片存储配置
       - AWS_REGION=${AWS_REGION:-us-west-1}
       - S3_BUCKET=${S3_BUCKET:-seoworkflow-prod-images}
@@ -78,6 +79,7 @@ services:
       # 仅挂载持久化数据目录，不挂载源码
       - uploaded_images:/app/uploaded_images
       - generated_images:/app/generated_images
+      - ./meco材料.zip:/tmp/meco材料.zip:ro
     depends_on:
       postgres:
         condition: service_healthy

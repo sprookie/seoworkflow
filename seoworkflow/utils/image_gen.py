@@ -8,7 +8,7 @@ import requests
 from typing import List, Optional, Dict, Any
 
 # Default configuration
-DEFAULT_MODEL_NAME = "google/gemini-3-pro-image-preview"
+DEFAULT_MODEL_NAME = "google/gemini-3.1-flash-image-preview"
 API_URL = "https://openrouter.ai/api/v1/chat/completions"
 
 def encode_image(image_path: str) -> str:

@@ -382,7 +382,7 @@ async def n9c_auto_generate_images(state: BlogState, runtime) -> BlogState:
     prompts = prompts[:3]
     generated_urls: list[str] = []
 
-    image_model = state.get("image_model_name") or "google/gemini-3-pro-image-preview"
+    image_model = state.get("image_model_name") or "google/gemini-3.1-flash-image-preview"
 
     print(f"[n9c] Calling backend API at {backend_url}/generate-internal for {len(prompts)} prompts")
 

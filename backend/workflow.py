@@ -306,7 +306,7 @@ class WorkflowStartRequest(BaseModel):
     model_provider: Optional[str] = "openrouter_claude"
     auto_generate_images: bool = False
     auto_mode: bool = False
-    image_model_name: Optional[str] = "google/gemini-3-pro-image-preview"
+    image_model_name: Optional[str] = "google/gemini-3.1-flash-image-preview"
 
 
 class WorkflowResumeRequest(BaseModel):

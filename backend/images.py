@@ -165,7 +165,7 @@ def _average_hash_file(path: str, size: int = 8) -> Optional[str]:
 
 class GenerateRequest(BaseModel):
     prompt: str
-    model_name: Optional[str] = "google/gemini-3-pro-image-preview"
+    model_name: Optional[str] = "google/gemini-3.1-flash-image-preview"
     input_images: Optional[List[str]] = []
     aspect_ratio: Optional[str] = None
     user_id: Optional[int] = None
@@ -325,8 +325,8 @@ async def _generate_image_core(
         if request.aspect_ratio and request.aspect_ratio not in allowed_aspect_ratios:
             raise HTTPException(status_code=400, detail=f"Invalid aspect_ratio: {request.aspect_ratio}")
 
-        allowed_models = {"google/gemini-3-pro-image-preview", "google/gemini-2.5-flash-image"}
-        model_name = request.model_name or "google/gemini-3-pro-image-preview"
+        allowed_models = {"google/gemini-3.1-flash-image-preview"}
+        model_name = request.model_name or "google/gemini-3.1-flash-image-preview"
         if model_name not in allowed_models:
             raise HTTPException(status_code=400, detail=f"Invalid model_name: {model_name}")
 

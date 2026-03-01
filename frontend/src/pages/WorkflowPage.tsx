@@ -139,7 +139,7 @@ interface WorkflowInput {
   model_provider: 'openrouter_claude' | 'claude' | 'google' | 'openai' | 'deepseek' | 'deepseek_chat' | 'google_flash' | 'openai_gpt5mini' | 'grok';
   // Image Generation
   auto_generate_images: boolean;
-  image_model_name: 'google/gemini-3-pro-image-preview' | 'google/gemini-2.5-flash-image';
+  image_model_name: 'google/gemini-3.1-flash-image-preview';
   // Run mode
   auto_mode: boolean;  // 一键跑通模式
 }
@@ -181,7 +181,7 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
     language: 'en',
     model_provider: 'openrouter_claude',
     auto_generate_images: false,
-    image_model_name: 'google/gemini-3-pro-image-preview',
+    image_model_name: 'google/gemini-3.1-flash-image-preview',
     auto_mode: false,
   });
   
@@ -200,7 +200,7 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
   // Image Studio State
   const [imagePrompt, setImagePrompt] = useState('');
   const [selectedImageForEdit, setSelectedImageForEdit] = useState<string | null>(null);
-  const [imageModelName, setImageModelName] = useState<'google/gemini-3-pro-image-preview' | 'google/gemini-2.5-flash-image'>('google/gemini-3-pro-image-preview');
+  const [imageModelName, setImageModelName] = useState<'google/gemini-3.1-flash-image-preview'>('google/gemini-3.1-flash-image-preview');
   const [isGeneratingImage, setIsGeneratingImage] = useState(false);
   const [localImages, setLocalImages] = useState<string[]>([]);
   const [imageVersions, setImageVersions] = useState<Record<string, number>>({});
@@ -679,7 +679,7 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
         </div>
         <button 
           onClick={() => setActiveThreadId('new')}
-          className="bg-blue-600 text-white px-4 py-2 rounded-lg flex items-center gap-2 hover:bg-blue-700 shadow-sm"
+          className="bg-[#F5C344] text-black px-4 py-2 rounded-lg flex items-center gap-2 hover:bg-[#eab328] shadow-sm font-semibold"
         >
           <Plus size={18} /> New Task
         </button>
@@ -829,16 +829,11 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-1">Image Model</label>
                     <select
-                      value={input.image_model_name || 'google/gemini-3-pro-image-preview'}
+                      value={input.image_model_name || 'google/gemini-3.1-flash-image-preview'}
                       onChange={(e) => setInput(prev => ({ ...prev, image_model_name: e.target.value as any }))}
                       className="w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 outline-none"
                     >
-                      <optgroup label="high cost">
-                        <option value="google/gemini-3-pro-image-preview">google/gemini-3-pro-image-preview</option>
-                      </optgroup>
-                      <optgroup label="low cost">
-                        <option value="google/gemini-2.5-flash-image">google/gemini-2.5-flash-image</option>
-                      </optgroup>
+                      <option value="google/gemini-3.1-flash-image-preview">google/gemini-3.1-flash-image-preview</option>
                     </select>
                   </div>
                 )}
@@ -862,7 +857,7 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
                   onClick={handleCreateThread}
                   disabled={loading}
                   className={`w-full flex items-center justify-center gap-2 py-3 rounded-lg text-white font-medium transition-all mt-4 ${
-                    loading ? 'bg-blue-400 cursor-not-allowed' : 'bg-blue-600 hover:bg-blue-700 shadow-lg'
+                  loading ? 'bg-gray-400 cursor-not-allowed' : 'btn-primary shadow-lg'
                   }`}
                 >
                   {loading ? <Loader2 className="animate-spin" /> : <Play size={18} />}
@@ -974,7 +969,7 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
                                            handleTopicSelection(selectedTopic);
                                          }
                                        }}
-                                       className="bg-green-600 text-white px-6 py-2 rounded-lg hover:bg-green-700 transition-colors font-medium flex items-center gap-2 shadow-sm"
+                                       className="bg-[#F5C344] text-black px-6 py-2 rounded-lg hover:bg-[#eab328] transition-colors font-medium flex items-center gap-2 shadow-sm"
                                      >
                                        <CheckCircle size={18} />
                                        确认选择并继续
@@ -1010,7 +1005,7 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
                                       </button>
                                       <button
                                         onClick={() => handlePublishConfirmResume('confirm')}
-                                        className="bg-green-600 text-white px-6 py-2 rounded-lg hover:bg-green-700 transition-colors font-medium flex items-center gap-2 shadow-sm"
+                                        className="bg-[#F5C344] text-black px-6 py-2 rounded-lg hover:bg-[#eab328] transition-colors font-medium flex items-center gap-2 shadow-sm"
                                       >
                                         <CheckCircle size={18} />
                                         确认发布
@@ -1064,8 +1059,8 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
                                         disabled={!userRevisionPrompt.trim()}
                                         className={`px-6 py-2 rounded-lg transition-colors font-medium flex items-center gap-2 shadow-sm ${
                                           userRevisionPrompt.trim()
-                                            ? 'bg-green-600 text-white hover:bg-green-700'
-                                            : 'bg-green-300 text-white cursor-not-allowed'
+                                            ? 'bg-[#F5C344] text-black hover:bg-[#eab328]'
+                                            : 'bg-gray-300 text-gray-500 cursor-not-allowed'
                                         }`}
                                       >
                                         <CheckCircle size={18} />
@@ -1075,7 +1070,7 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
                                   ) : (
                                     <button
                                       onClick={handleResume}
-                                      className="bg-green-600 text-white px-6 py-2 rounded-lg hover:bg-green-700 transition-colors font-medium flex items-center gap-2 shadow-sm"
+                                      className="bg-[#F5C344] text-black px-6 py-2 rounded-lg hover:bg-[#eab328] transition-colors font-medium flex items-center gap-2 shadow-sm"
                                     >
                                       <CheckCircle size={18} />
                                       Confirm & Publish
@@ -1187,12 +1182,7 @@ const WorkflowPage: React.FC<WorkflowPageProps> = ({ isActive }) => {
                                        onChange={(e) => setImageModelName(e.target.value as any)}
                                        className="w-full px-4 py-3 border rounded-lg focus:ring-2 focus:ring-purple-500 outline-none bg-white text-sm"
                                    >
-                                       <optgroup label="high cost">
-                                           <option value="google/gemini-3-pro-image-preview">google/gemini-3-pro-image-preview</option>
-                                       </optgroup>
-                                       <optgroup label="low cost">
-                                           <option value="google/gemini-2.5-flash-image">google/gemini-2.5-flash-image</option>
-                                       </optgroup>
+                                       <option value="google/gemini-3.1-flash-image-preview">google/gemini-3.1-flash-image-preview</option>
                                    </select>
                                </div>
                                

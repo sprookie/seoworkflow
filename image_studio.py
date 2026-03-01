@@ -25,7 +25,7 @@ if "generated_history" not in st.session_state:
 
 # Sidebar controls
 st.sidebar.header("Configuration")
-model_name = st.sidebar.text_input("Model Name", value="google/gemini-3-pro-image-preview")
+model_name = st.sidebar.text_input("Model Name", value="google/gemini-3.1-flash-image-preview")
 
 # Tabs for different modes
 tab1, tab2 = st.tabs(["Generate / Edit", "Gallery"])

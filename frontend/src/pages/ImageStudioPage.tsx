@@ -12,8 +12,8 @@ const ImageStudioPage: React.FC<ImageStudioPageProps> = ({ isActive }) => {
   const [prompt, setPrompt] = useState('');
   const aspectRatioOptions = ['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9'] as const;
   const [aspectRatio, setAspectRatio] = useState<(typeof aspectRatioOptions)[number]>('1:1');
-  const [imageModelName, setImageModelName] = useState<'google/gemini-3-pro-image-preview' | 'google/gemini-2.5-flash-image'>(
-    'google/gemini-3-pro-image-preview'
+  const [imageModelName, setImageModelName] = useState<'google/gemini-3.1-flash-image-preview'>(
+    'google/gemini-3.1-flash-image-preview'
   );
   const [selectedImage, setSelectedImage] = useState<string | null>(null);
   const [generatedImages, setGeneratedImages] = useState<string[]>([]);
@@ -284,12 +284,11 @@ const ImageStudioPage: React.FC<ImageStudioPageProps> = ({ isActive }) => {
               <select
                 value={imageModelName}
                 onChange={(e) =>
-                  setImageModelName(e.target.value as 'google/gemini-3-pro-image-preview' | 'google/gemini-2.5-flash-image')
+                  setImageModelName(e.target.value as 'google/gemini-3.1-flash-image-preview')
                 }
                 className="w-full px-4 py-3 border rounded-lg focus:ring-2 focus:ring-purple-500 outline-none bg-white"
               >
-                <option value="google/gemini-3-pro-image-preview">google/gemini-3-pro-image-preview</option>
-                <option value="google/gemini-2.5-flash-image">google/gemini-2.5-flash-image</option>
+                <option value="google/gemini-3.1-flash-image-preview">google/gemini-3.1-flash-image-preview</option>
               </select>
             </div>
 
@@ -352,7 +351,7 @@ const ImageStudioPage: React.FC<ImageStudioPageProps> = ({ isActive }) => {
               className={`w-full flex items-center justify-center gap-2 py-3 rounded-lg text-white font-bold text-lg shadow-lg transition-all ${
                 generating 
                   ? 'bg-purple-400 cursor-not-allowed' 
-                  : 'bg-gradient-to-r from-purple-600 to-blue-600 hover:from-purple-700 hover:to-blue-700 hover:shadow-xl'
+                  : 'bg-[#F5C344] text-black hover:bg-[#eab328] hover:shadow-xl'
               }`}
             >
               {generating ? <Loader2 className="animate-spin" /> : <Wand2 size={20} />}

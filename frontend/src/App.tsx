@@ -1,13 +1,17 @@
 import React from 'react';
-import { Routes, Route, Link, useLocation, Navigate } from 'react-router-dom';
-import { LayoutDashboard, Image as ImageIcon, Settings, LogOut } from 'lucide-react';
+import { Routes, Route, useLocation, Navigate } from 'react-router-dom';
+import { motion, AnimatePresence } from 'framer-motion';
 import WorkflowPage from './pages/WorkflowPage';
 import ImageStudioPage from './pages/ImageStudioPage';
 import SettingsPage from './pages/SettingsPage';
 import AuthCallbackPage from './pages/AuthCallbackPage';
 import LoginPage from './pages/LoginPage';
 import RegisterPage from './pages/RegisterPage';
+import SocialAgentPage from './pages/SocialAgentPage';
+import SocialCalendarPage from './pages/SocialCalendarPage';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { Sidebar } from './components/Sidebar';
+import { Header } from './components/Header';
 
 const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { isAuthenticated } = useAuth();
@@ -16,7 +20,7 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) =
 
 const AppContent: React.FC = () => {
   const location = useLocation();
-  const { isAuthenticated, logout, username } = useAuth();
+  const { isAuthenticated } = useAuth();
 
   // If on login/register pages, show them full screen without layout
   if (['/login', '/register'].includes(location.pathname)) {
@@ -33,79 +37,62 @@ const AppContent: React.FC = () => {
      return <Navigate to="/login" />;
   }
 
-  const navItems = [
-    { path: '/', icon: LayoutDashboard, label: 'SEO Workflow' },
-    { path: '/image-studio', icon: ImageIcon, label: 'Image Studio' },
-  ];
-
   const isWorkflowActive = location.pathname === '/';
   const isImageStudioActive = location.pathname === '/image-studio';
   const isSettingsActive = location.pathname === '/settings';
+  const isSocialAgentActive = location.pathname === '/social-agent';
+  const isSocialCalendarActive = location.pathname === '/social-calendar';
 
   return (
-    <div className="flex h-screen bg-gray-100">
+    <div className="min-h-screen bg-[#F5F3EE] flex">
       {/* Sidebar */}
-      <aside className="w-64 bg-white shadow-md flex flex-col">
-        <div className="p-6 border-b">
-          <h1 className="text-xl font-bold text-gray-800 flex items-center gap-2">
-            <span className="text-blue-600">AI</span> Workflow
-          </h1>
-          <div className="text-xs text-gray-500 mt-1">User: {username}</div>
-        </div>
-        <nav className="flex-1 p-4 space-y-2">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const isActive = location.pathname === item.path;
-            return (
-              <Link
-                key={item.path}
-                to={item.path}
-                className={`flex items-center gap-3 px-4 py-3 rounded-lg transition-colors ${
-                  isActive
-                    ? 'bg-blue-50 text-blue-600'
-                    : 'text-gray-600 hover:bg-gray-50'
-                }`}
-              >
-                <Icon size={20} />
-                <span className="font-medium">{item.label}</span>
-              </Link>
-            );
-          })}
-        </nav>
-        <div className="p-4 border-t space-y-2">
-          <Link to="/settings" className="flex items-center gap-3 px-4 py-3 text-gray-500 cursor-pointer hover:bg-gray-50 rounded-lg">
-            <Settings size={20} />
-            <span className="font-medium">Settings</span>
-          </Link>
-          <button 
-            onClick={logout}
-            className="w-full flex items-center gap-3 px-4 py-3 text-red-500 hover:bg-red-50 rounded-lg"
-          >
-            <LogOut size={20} />
-            <span className="font-medium">Logout</span>
-          </button>
-        </div>
-      </aside>
+      <Sidebar />
 
-      {/* Main Content */}
-      <main className="flex-1 overflow-auto p-8">
-        <div style={{ display: isWorkflowActive ? 'block' : 'none' }}>
+      {/* Main Content Area */}
+      <div className="flex-1 ml-72 flex flex-col transition-all duration-300">
+        {/* Header */}
+        <Header />
+
+        {/* Page Content */}
+        <main className="flex-1 pt-28 pb-8 px-8 overflow-auto">
+          <AnimatePresence mode="wait">
+            <motion.div
+              key={location.pathname}
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -20 }}
+              transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
+              className="h-full"
+            >
+              <div style={{ display: isWorkflowActive ? 'block' : 'none', height: '100%' }}>
           <WorkflowPage isActive={isWorkflowActive} />
         </div>
-        <div style={{ display: isImageStudioActive ? 'block' : 'none' }}>
+              <div style={{ display: isImageStudioActive ? 'block' : 'none', height: '100%' }}>
           <ImageStudioPage isActive={isImageStudioActive} />
         </div>
-        <div style={{ display: isSettingsActive ? 'block' : 'none' }}>
+              <div style={{ display: isSettingsActive ? 'block' : 'none', height: '100%' }}>
           <SettingsPage />
         </div>
+              <div style={{ display: isSocialAgentActive ? 'block' : 'none', height: '100%' }}>
+          <SocialAgentPage isActive={isSocialAgentActive} />
+        </div>
+              <div style={{ display: isSocialCalendarActive ? 'block' : 'none', height: '100%' }}>
+          <SocialCalendarPage isActive={isSocialCalendarActive} />
+        </div>
+              
         <Routes>
           <Route path="/" element={<></>} />
           <Route path="/image-studio" element={<></>} />
           <Route path="/settings" element={<></>} />
+          <Route path="/social-agent" element={<></>} />
+          <Route path="/social-calendar" element={<></>} />
           <Route path="/settings/callback/linkedin" element={<ProtectedRoute><AuthCallbackPage platform="linkedin" /></ProtectedRoute>} />
           <Route path="*" element={<Navigate to="/" />} />
         </Routes>
+            </motion.div>
+          </AnimatePresence>
       </main>
+      </div>
     </div>
   );
 };

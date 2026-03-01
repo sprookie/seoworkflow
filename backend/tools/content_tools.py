@@ -35,12 +35,12 @@ def _get_llm():
     openrouter_key = os.getenv("OPENROUTER_API_KEY")
     if openrouter_key:
         return ChatOpenAI(
-            model=os.getenv("SOCIAL_AGENT_MODEL", "openai/gpt-4o-mini"),
+            model=os.getenv("SOCIAL_AGENT_MODEL", "anthropic/claude-4.6-sonnet"),
             openai_api_key=openrouter_key,
             openai_api_base="https://openrouter.ai/api/v1",
             temperature=0.7,
         )
     return ChatOpenAI(
-        model=os.getenv("SOCIAL_AGENT_MODEL", "gpt-4o-mini"),
+        model=os.getenv("SOCIAL_AGENT_MODEL", "anthropic/claude-4.6-sonnet"),
         temperature=0.7,
     )

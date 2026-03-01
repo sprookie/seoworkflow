@@ -5,6 +5,10 @@
 snapop.ai {
   encode gzip
 
+  handle /api/social/* {
+    reverse_proxy backend:8001
+  }
+
   handle_path /api/images/* {
     reverse_proxy backend:8001
   }

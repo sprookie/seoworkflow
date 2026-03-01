@@ -5,8 +5,9 @@ Agent 用于持久化和发布社媒帖子的工具。
 """
 
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Optional
+import re
 
 from langchain_core.tools import tool
 
@@ -87,20 +88,31 @@ def _persist_posts(posts: list, campaign_id: int) -> list:
 
     db = SessionLocal()
     ids = []
+    now = datetime.utcnow()
+    next_slot = (now + timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
     try:
         for post in posts:
+            platform = (post.get("platform") or "unknown").lower()
+            content = _normalize_content_for_platform(platform=platform, content=post.get("content", ""))
             scheduled_at = None
             if ts := post.get("scheduled_at"):
                 try:
                     scheduled_at = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+                    if scheduled_at.tzinfo is not None:
+                        scheduled_at = scheduled_at.replace(tzinfo=None)
                 except ValueError:
                     pass
 
+            # 兜底策略：若未提供排期或时间已过，则自动滚动到未来时间窗口
+            if not scheduled_at or scheduled_at <= now + timedelta(minutes=5):
+                scheduled_at = next_slot
+                next_slot = next_slot + timedelta(hours=4)
+
             record = ScheduledPost(
                 campaign_id=campaign_id or None,
-                platform=post.get("platform", "unknown"),
-                content=post.get("content", ""),
-                status="queued" if scheduled_at else "draft",
+                platform=platform,
+                content=content,
+                status="queued",
                 scheduled_at=scheduled_at,
             )
             db.add(record)
@@ -114,3 +126,24 @@ def _persist_posts(posts: list, campaign_id: int) -> list:
         raise
     finally:
         db.close()
+
+
+def _normalize_content_for_platform(platform: str, content: str) -> str:
+    text = (content or "").strip()
+    if not text:
+        return text
+
+    hashtag_count = len(re.findall(r"#\\S+", text))
+    if hashtag_count < 2:
+        text = text + " #B2B #Optics"
+
+    if platform == "linkedin" and len(text) < 140:
+        text += (
+            "\n\n我们面向B2B客户提供可落地的测试验证支持，"
+            "欢迎交流你的具体应用场景与指标需求。"
+        )
+
+    if platform in {"twitter", "x"} and len(text) < 60:
+        text += " 欢迎私信交流更多细节。"
+
+    return text
