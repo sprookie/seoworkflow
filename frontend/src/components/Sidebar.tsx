@@ -8,7 +8,6 @@ import {
   ChevronRight,
   Sparkles,
   Image,
-  Workflow,
   Share2,
   Calendar,
   Activity
@@ -61,7 +60,7 @@ const navItems: NavItem[] = [
 
 export function Sidebar() {
   const [collapsed, setCollapsed] = useState(false);
-  const [expandedMenus, setExpandedMenus] = useState<string[]>(['dashboard']);
+  const [expandedMenus, setExpandedMenus] = useState<string[]>(['social']);
   const location = useLocation();
   const currentPath = location.pathname;
 
