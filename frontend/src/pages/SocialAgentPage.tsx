@@ -17,11 +17,154 @@ interface TraceEvent {
   [key: string]: any;
 }
 
+interface DisplayStep {
+  ts: string;
+  kind: 'thought' | 'action' | 'done' | 'error';
+  title: string;
+  detail?: string;
+}
+
+const TOOL_LABELS: Record<string, string> = {
+  // deepagents 常见内置工具
+  ls: '查看目录结构',
+  glob_search: '按模式查找文件',
+  grep_search: '搜索关键内容',
+  read_file: '读取文件内容',
+  edit_file: '编辑文件',
+  write_file: '写入文件',
+  exec_shell: '执行命令',
+  write_todos: '更新执行计划',
+  // 业务工具
+  parse_documents: '解析素材文档',
+  generate_text_with_llm: '生成社媒文案',
+  save_posts_to_db: '保存并排期到发布日历',
+  get_campaign_posts: '核对已生成帖子',
+};
+
+function shortenText(input?: string, max = 120): string {
+  if (!input) return '';
+  const s = input.replace(/\s+/g, ' ').trim();
+  if (s.length <= max) return s;
+  return `${s.slice(0, max)}...`;
+}
+
+function parseThoughtFromLlmPreview(preview?: string): string | null {
+  if (!preview) return null;
+  const match = preview.match(/content='([\s\S]*?)'/);
+  if (!match) return null;
+  const raw = match[1].trim();
+  if (!raw) return null;
+  // 处理 trace 中常见的转义换行
+  const normalized = raw.replace(/\\n/g, '\n').trim();
+  return normalized || null;
+}
+
+function tryParseToolInput(input?: string): Record<string, any> | null {
+  if (!input) return null;
+  try {
+    return JSON.parse(input);
+  } catch {
+    return null;
+  }
+}
+
+function buildToolDetail(toolName: string, toolInputPreview?: string): string {
+  const parsed = tryParseToolInput(toolInputPreview);
+  if (toolName === 'write_todos' && parsed?.todos && Array.isArray(parsed.todos)) {
+    const todos = parsed.todos
+      .map((t: any) => (typeof t?.content === 'string' ? `- ${t.content}` : null))
+      .filter(Boolean)
+      .slice(0, 5)
+      .join('\n');
+    return todos || '';
+  }
+  return shortenText(toolInputPreview, 140);
+}
+
+function buildDisplaySteps(events: TraceEvent[]): DisplayStep[] {
+  const steps: DisplayStep[] = [];
+  let currentToolName = '';
+
+  for (const ev of events) {
+    if (ev.event_type === 'campaign_start') {
+      steps.push({
+        ts: ev.ts,
+        kind: 'thought',
+        title: '收到任务，开始分析目标与约束',
+      });
+      continue;
+    }
+
+    if (ev.event_type === 'llm_end') {
+      const thought = parseThoughtFromLlmPreview(ev.response_preview);
+      if (thought) {
+        const last = steps[steps.length - 1];
+        if (!last || last.kind !== 'thought' || last.title !== thought) {
+          steps.push({ ts: ev.ts, kind: 'thought', title: thought });
+        }
+      }
+      continue;
+    }
+
+    if (ev.event_type === 'tool_start') {
+      const toolName = String(ev.tool_name || '');
+      currentToolName = toolName;
+      const friendly = TOOL_LABELS[toolName] || '执行业务步骤';
+      steps.push({
+        ts: ev.ts,
+        kind: 'action',
+        title: `${friendly}（${toolName || 'unknown_tool'}）`,
+        detail: buildToolDetail(toolName, ev.tool_input_preview),
+      });
+      continue;
+    }
+
+    if (ev.event_type === 'tool_error') {
+      const toolName = currentToolName || String(ev.tool_name || '');
+      const friendly = TOOL_LABELS[toolName] || '业务步骤';
+      steps.push({
+        ts: ev.ts,
+        kind: 'error',
+        title: `${friendly}失败`,
+        detail: shortenText(String(ev.error || ''), 140),
+      });
+      continue;
+    }
+
+    if (ev.event_type === 'campaign_done') {
+      steps.push({
+        ts: ev.ts,
+        kind: 'done',
+        title: `已生成并排期 ${ev.post_count || 0} 条社媒帖子`,
+      });
+      continue;
+    }
+
+    if (ev.event_type === 'campaign_error') {
+      steps.push({
+        ts: ev.ts,
+        kind: 'error',
+        title: '本次任务执行失败',
+        detail: shortenText(String(ev.error || ''), 140),
+      });
+    }
+  }
+
+  return steps;
+}
+
 export default function SocialAgentPage({ isActive }: SocialAgentPageProps) {
   const { token } = useAuth();
   const [file, setFile] = useState<File | null>(null);
   const [platforms, setPlatforms] = useState<string[]>(['linkedin', 'twitter']);
-  const [startDate, setStartDate] = useState<string>('');
+  const [startDate, setStartDate] = useState<string>(() => {
+    const now = new Date();
+    now.setHours(10, 0, 0, 0);
+    if (now.getTime() <= Date.now() + 5 * 60 * 1000) {
+      now.setDate(now.getDate() + 1);
+    }
+    return new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  });
   const [name, setName] = useState<string>('');
   
   const [loading, setLoading] = useState(false);
@@ -29,6 +172,7 @@ export default function SocialAgentPage({ isActive }: SocialAgentPageProps) {
   const [status, setStatus] = useState<string>('idle'); // idle, pending, running, done, error
   const [events, setEvents] = useState<TraceEvent[]>([]);
   const [logs, setLogs] = useState<string>('');
+  const displaySteps = buildDisplaySteps(events);
 
   // 挂载时尝试加载最近的 Campaign
   useEffect(() => {
@@ -282,13 +426,13 @@ export default function SocialAgentPage({ isActive }: SocialAgentPageProps) {
           </div>
           
           <div className="flex-1 overflow-y-auto p-4 font-mono text-sm space-y-3">
-            {events.length === 0 && !logs && (
+            {displaySteps.length === 0 && !logs && (
               <div className="h-full flex items-center justify-center text-gray-600">
                 Waiting for agent to start...
               </div>
             )}
             
-            {events.map((ev, i) => (
+            {displaySteps.map((step, i) => (
               <motion.div 
                 key={i} 
                 initial={{ opacity: 0, x: -10 }} 
@@ -296,63 +440,38 @@ export default function SocialAgentPage({ isActive }: SocialAgentPageProps) {
                 className="border-l-2 border-gray-700 pl-3 py-1"
               >
                 <div className="flex items-center text-xs text-gray-500 mb-1">
-                  <span>{new Date(ev.ts).toLocaleTimeString()}</span>
+                  <span>{new Date(step.ts).toLocaleTimeString()}</span>
                   <span className="mx-2">|</span>
-                  <span className={`px-1.5 py-0.5 rounded text-[10px] uppercase font-bold
-                    ${ev.event_type === 'tool_start' ? 'bg-blue-900/30 text-blue-400' : ''}
-                    ${ev.event_type === 'tool_end' ? 'bg-green-900/30 text-green-400' : ''}
-                    ${ev.event_type === 'tool_error' ? 'bg-red-900/30 text-red-400' : ''}
-                    ${ev.event_type === 'llm_start' ? 'bg-purple-900/30 text-purple-400' : ''}
-                    ${ev.event_type === 'campaign_start' ? 'bg-yellow-900/30 text-yellow-400' : ''}
-                    ${ev.event_type === 'campaign_done' ? 'bg-green-900/50 text-green-300' : ''}
+                  <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold
+                    ${step.kind === 'thought' ? 'bg-purple-900/30 text-purple-400' : ''}
+                    ${step.kind === 'action' ? 'bg-blue-900/30 text-blue-400' : ''}
+                    ${step.kind === 'done' ? 'bg-green-900/50 text-green-300' : ''}
+                    ${step.kind === 'error' ? 'bg-red-900/30 text-red-400' : ''}
                   `}>
-                    {ev.event_type}
+                    {step.kind === 'thought' ? '思考' : ''}
+                    {step.kind === 'action' ? '工具调用' : ''}
+                    {step.kind === 'done' ? '已完成' : ''}
+                    {step.kind === 'error' ? '异常' : ''}
                   </span>
                 </div>
-                
-                {ev.event_type === 'tool_start' && (
-                  <div className="text-gray-300">
-                    <span className="text-[#F5C344]">▶ Calling tool: </span>
-                    <span className="font-semibold text-white">{ev.tool_name}</span>
-                    {ev.tool_input_preview && (
-                      <div className="mt-1 text-gray-500 text-xs bg-gray-950 p-2 rounded break-all whitespace-pre-wrap">
-                        Input: {ev.tool_input_preview}
-                      </div>
-                    )}
-                  </div>
-                )}
-                
-                {ev.event_type === 'tool_end' && (
-                  <div className="text-gray-400">
-                    <span className="text-green-500">✓ Tool returned</span>
-                    {ev.tool_output_preview && (
-                      <div className="mt-1 text-gray-500 text-xs bg-gray-950 p-2 rounded break-all whitespace-pre-wrap max-h-32 overflow-y-auto">
-                        Output: {ev.tool_output_preview}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {ev.event_type === 'campaign_done' && (
-                  <div className="text-green-400 mt-2 font-bold">
-                    ✨ Campaign Finished! {ev.post_count} posts scheduled.
-                  </div>
-                )}
-                
-                {ev.event_type === 'campaign_error' && (
-                  <div className="text-red-400 mt-2 font-bold">
-                    ❌ Error: {ev.error}
+                <div
+                  className={`${
+                    step.kind === 'done'
+                      ? 'text-green-300'
+                      : step.kind === 'error'
+                      ? 'text-red-300'
+                      : 'text-gray-200'
+                  }`}
+                >
+                  {step.title}
+                </div>
+                {step.detail && (
+                  <div className="mt-1 text-gray-500 text-xs bg-gray-950 p-2 rounded break-all whitespace-pre-wrap">
+                    {step.detail}
                   </div>
                 )}
               </motion.div>
             ))}
-            
-            {logs && (
-              <div className="mt-4 pt-4 border-t border-gray-800 text-gray-400 text-xs whitespace-pre-wrap">
-                <div className="text-gray-500 mb-2 font-bold">Agent Logs:</div>
-                {logs}
-              </div>
-            )}
           </div>
         </div>
       </div>

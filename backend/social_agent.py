@@ -31,7 +31,7 @@ import tempfile
 import threading
 import uuid
 import zipfile
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -84,6 +84,25 @@ def _truncate_text(value: Any, max_chars: int = 1000) -> str:
     if len(text) <= max_chars:
         return text
     return f"{text[:max_chars]}... [truncated {len(text) - max_chars} chars]"
+
+
+def _resolve_start_date_iso(value: Optional[str]) -> str:
+    """
+    解析用户传入的 start_date。
+    若未传，则默认使用今天 10:00（UTC）作为排期起点。
+    """
+    if value:
+        try:
+            dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            if dt.tzinfo is not None:
+                dt = dt.replace(tzinfo=None)
+            return dt.replace(microsecond=0).isoformat()
+        except Exception:
+            pass
+    today = datetime.utcnow().replace(hour=10, minute=0, second=0, microsecond=0)
+    if today <= datetime.utcnow() + timedelta(minutes=5):
+        today = today + timedelta(days=1)
+    return today.isoformat()
 
 
 class AgentTraceCallbackHandler(BaseCallbackHandler):
@@ -394,11 +413,13 @@ async def _run_campaign_agent(
         _log("Deep Agent 启动（skills/social_media_campaign/SKILL.md 将被按需加载）")
         ls_enabled = _langsmith_enabled()
         _log(f"LangSmith tracing: {'enabled' if ls_enabled else 'disabled (missing LANGSMITH_API_KEY)'}")
+        effective_start_date = _resolve_start_date_iso(start_date)
         callback.log_event(
             "campaign_start",
             {
                 "archive_path": archive_path,
                 "target_platforms": target_platforms,
+                "start_date": effective_start_date,
                 "backend_mode": os.getenv("SOCIAL_AGENT_BACKEND", "sandbox"),
                 "langsmith_enabled": ls_enabled,
             },
@@ -406,14 +427,15 @@ async def _run_campaign_agent(
 
         agent = build_deep_agent(thread_id=f"campaign-{campaign_id}")
 
-        start_date_info = f"\n- 排期起始时间: {start_date}" if start_date else ""
+        start_date_info = f"\n- 排期起始时间: {effective_start_date}"
         user_message = (
             f"请处理用户上传的素材包并完成社媒内容生成任务。\n\n"
             f"- 素材包路径（绝对路径）: {archive_path}\n"
             f"- campaign_id: {campaign_id}\n"
             f"- 目标平台: {target_platforms}{start_date_info}\n\n"
             f"请参考相关的 skill 规范完成全链路工作：解压素材包、解析文档、提取品牌信息、"
-            f"生成一周帖子计划、保存到数据库排期队列。"
+            f"生成至少14条帖子并在30天窗口内排期。注意每个平台都要各自相对均匀分布，不要把不同平台串行挤在前几天。"
+            f"最后保存到数据库排期队列。"
         )
 
         result = await asyncio.to_thread(
@@ -854,7 +876,7 @@ def update_post(
             dt = dt.replace(tzinfo=None)
         post.scheduled_at = dt
     except Exception:
-        pass
+        raise HTTPException(status_code=422, detail="scheduled_at 必须是 ISO 8601 时间格式")
         
     db.commit()
     

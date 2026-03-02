@@ -6,7 +6,7 @@ Agent 用于持久化和发布社媒帖子的工具。
 
 import json
 from datetime import datetime, timedelta
-from typing import Optional
+from typing import List, Optional
 import re
 
 from langchain_core.tools import tool
@@ -89,24 +89,12 @@ def _persist_posts(posts: list, campaign_id: int) -> list:
     db = SessionLocal()
     ids = []
     now = datetime.utcnow()
-    next_slot = (now + timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
+    schedule_plan = _build_schedule_plan(posts=posts, now=now)
     try:
-        for post in posts:
+        for idx, post in enumerate(posts):
             platform = (post.get("platform") or "unknown").lower()
             content = _normalize_content_for_platform(platform=platform, content=post.get("content", ""))
-            scheduled_at = None
-            if ts := post.get("scheduled_at"):
-                try:
-                    scheduled_at = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
-                    if scheduled_at.tzinfo is not None:
-                        scheduled_at = scheduled_at.replace(tzinfo=None)
-                except ValueError:
-                    pass
-
-            # 兜底策略：若未提供排期或时间已过，则自动滚动到未来时间窗口
-            if not scheduled_at or scheduled_at <= now + timedelta(minutes=5):
-                scheduled_at = next_slot
-                next_slot = next_slot + timedelta(hours=4)
+            scheduled_at = schedule_plan[idx]
 
             record = ScheduledPost(
                 campaign_id=campaign_id or None,
@@ -126,6 +114,104 @@ def _persist_posts(posts: list, campaign_id: int) -> list:
         raise
     finally:
         db.close()
+
+
+def _parse_scheduled_at(value: Optional[str]) -> Optional[datetime]:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if parsed.tzinfo is not None:
+            parsed = parsed.replace(tzinfo=None)
+        return parsed
+    except ValueError:
+        return None
+
+
+def _build_schedule_plan(posts: list, now: datetime) -> List[datetime]:
+    """
+    统一排期策略：
+    1) 若 AI 已给出且整体跨度 >= 20 天，则尽量沿用；
+    2) 否则自动将帖子均匀分布到 30 天窗口内，避免集中在前几天。
+    """
+    parsed_times: List[Optional[datetime]] = [_parse_scheduled_at(p.get("scheduled_at")) for p in posts]
+    valid_times = [dt for dt in parsed_times if dt and dt > now + timedelta(minutes=5)]
+
+    should_rebalance = True
+    if len(valid_times) >= 2 and _per_platform_span_ok(posts=posts, parsed_times=parsed_times, now=now):
+        should_rebalance = False
+
+    if not should_rebalance:
+        fallback_slot = (now + timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
+        result: List[datetime] = []
+        for dt in parsed_times:
+            if dt and dt > now + timedelta(minutes=5):
+                result.append(dt)
+            else:
+                result.append(fallback_slot)
+                fallback_slot = fallback_slot + timedelta(hours=4)
+        return result
+
+    return _rebalance_schedule_per_platform(posts=posts, now=now, valid_times=valid_times)
+
+
+def _per_platform_span_ok(posts: list, parsed_times: List[Optional[datetime]], now: datetime) -> bool:
+    """检查每个平台的排期跨度是否已经足够（>=20天）。"""
+    grouped: dict[str, List[datetime]] = {}
+    for idx, post in enumerate(posts):
+        platform = str(post.get("platform") or "unknown").lower()
+        dt = parsed_times[idx]
+        if not dt or dt <= now + timedelta(minutes=5):
+            return False
+        grouped.setdefault(platform, []).append(dt)
+
+    for times in grouped.values():
+        if len(times) >= 2 and (max(times) - min(times)) < timedelta(days=20):
+            return False
+    return True
+
+
+def _rebalance_schedule_per_platform(posts: list, now: datetime, valid_times: List[datetime]) -> List[datetime]:
+    """
+    将每个平台的帖子独立地均匀分布在 30 天窗口内。
+    这样不会出现平台 A 挤在前几天、平台 B 挤在后几天的问题。
+    """
+    base = (now + timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
+    if valid_times:
+        earliest = min(valid_times)
+        if earliest > now + timedelta(minutes=5):
+            base = earliest
+
+    # 稳定的平台顺序（按首次出现）
+    platform_order: List[str] = []
+    grouped_indices: dict[str, List[int]] = {}
+    for idx, post in enumerate(posts):
+        platform = str(post.get("platform") or "unknown").lower()
+        if platform not in grouped_indices:
+            platform_order.append(platform)
+            grouped_indices[platform] = []
+        grouped_indices[platform].append(idx)
+
+    result: List[Optional[datetime]] = [None] * len(posts)
+    window = timedelta(days=30)
+
+    for p_idx, platform in enumerate(platform_order):
+        indices = grouped_indices[platform]
+        count = len(indices)
+        # 每个平台用不同小时槽位，避免完全相同时间戳
+        platform_base = base.replace(hour=(10 + (p_idx % 4) * 2), minute=0, second=0, microsecond=0)
+        if platform_base <= now + timedelta(minutes=5):
+            platform_base = platform_base + timedelta(days=1)
+
+        if count == 1:
+            result[indices[0]] = platform_base
+            continue
+
+        step = window / (count - 1)
+        for i, original_idx in enumerate(indices):
+            result[original_idx] = platform_base + step * i
+
+    return [dt if dt is not None else base for dt in result]
 
 
 def _normalize_content_for_platform(platform: str, content: str) -> str:
