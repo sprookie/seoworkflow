@@ -77,6 +77,39 @@ def _get_redirect_uri(platform: str) -> str:
     raise ValueError(f"Unknown platform: {platform}")
 
 
+def linkedin_api_headers(access_token: str) -> dict:
+    return {
+        "Authorization": f"Bearer {access_token}",
+        "Linkedin-Version": os.getenv("LINKEDIN_API_VERSION", "202603"),
+        "X-Restli-Protocol-Version": "2.0.0",
+        "Content-Type": "application/json",
+    }
+
+
+async def linkedin_get_admin_organizations(access_token: str) -> list[dict]:
+    try:
+        import httpx
+    except Exception as exc:
+        raise RuntimeError("HTTP client not available") from exc
+
+    url = "https://api.linkedin.com/rest/organizationAcls?q=roleAssignee"
+    headers = linkedin_api_headers(access_token)
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        resp = await client.get(url, headers=headers)
+        if resp.status_code != 200:
+            raise RuntimeError(f"LinkedIn org ACL lookup failed: {resp.status_code} {resp.text}")
+        data = resp.json()
+    elements = data.get("elements") or []
+    organizations: list[dict] = []
+    for item in elements:
+        org_urn = item.get("organization") or item.get("organizationalTarget") or item.get("target")
+        role = item.get("role") or item.get("roleAssignee")
+        state = item.get("state") or item.get("roleState")
+        if org_urn:
+            organizations.append({"organization": org_urn, "role": role, "state": state})
+    return organizations
+
+
 @router.get("/auth/linkedin/url")
 def linkedin_auth_url(request: Request):
     ip = get_client_ip(request)
@@ -88,7 +121,7 @@ def linkedin_auth_url(request: Request):
         raise HTTPException(status_code=400, detail="LinkedIn Client ID not configured in .env")
 
     redirect_uri = _get_redirect_uri("linkedin")
-    scope = "w_member_social openid profile email"
+    scope = "openid profile email w_organization_social r_organization_social rw_organization_admin"
     state = os.urandom(16).hex()
 
     print("\n[DEBUG] LinkedIn Auth Request:")
@@ -161,6 +194,19 @@ async def linkedin_callback(
             user_info = user_resp.json()
             account_name = user_info.get("name") or f"{user_info.get('given_name', '')} {user_info.get('family_name', '')}".strip()
 
+        organization_urn = None
+        try:
+            organizations = await linkedin_get_admin_organizations(access_token)
+            approved_admin_orgs = [
+                item for item in organizations
+                if str(item.get("role") or "").upper() == "ADMINISTRATOR"
+                and str(item.get("state") or "").upper() == "APPROVED"
+            ]
+            if approved_admin_orgs:
+                organization_urn = approved_admin_orgs[0].get("organization")
+        except Exception as exc:
+            print(f"[WARN] Failed to resolve LinkedIn admin organizations during callback: {exc}")
+
     conn = (
         db.query(SocialConnection)
         .filter(
@@ -176,9 +222,11 @@ async def linkedin_callback(
     conn.access_token = encrypt_secret(access_token)
     conn.expires_at = expires_at
     conn.account_name = account_name
+    if organization_urn:
+        conn.account_id = organization_urn
     db.commit()
 
-    return {"status": "connected", "account_name": account_name}
+    return {"status": "connected", "account_name": account_name, "organization_urn": organization_urn}
 
 
 @router.post("/auth/linkedin/disconnect")

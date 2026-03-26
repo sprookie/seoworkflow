@@ -144,7 +144,7 @@ class SocialCampaign(Base):
     user_id = Column(Integer, ForeignKey("users.id"))
     organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=True)
     name = Column(String, index=True)
-    # "pending" | "running" | "done" | "error"
+    # "pending" | "running" | "done" | "error" | "stopped"
     status = Column(String, default="pending")
     # Agent 运行日志（追加文本）
     agent_log = Column(Text, nullable=True)
@@ -170,6 +170,8 @@ class ScheduledPost(Base):
     id = Column(Integer, primary_key=True, index=True)
     campaign_id = Column(Integer, ForeignKey("social_campaigns.id"))
     platform = Column(String)          # linkedin / twitter / weibo …
+    title = Column(String, nullable=True)      # 帖子标题
+    post_type = Column(String, nullable=True)  # 产品/案例/公司文化/公司介绍/展会/其他
     content = Column(Text)             # 帖子正文
     # "draft" | "queued" | "published" | "failed"
     status = Column(String, default="draft")

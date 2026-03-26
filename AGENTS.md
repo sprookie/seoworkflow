@@ -85,6 +85,60 @@ npm run preview
 - `postgres` - Database (port 5432, internal only)
 - `redis` - Queue + cache (port 6379, internal only)
 
+### Layered Architecture and Entry Points
+
+The core request path is `frontend -> backend -> langgraph server` for SEO blog generation. In practice the repository has one frontend, one unified FastAPI backend, and multiple execution engines behind it.
+
+**Frontend entry:**
+- `frontend/src/App.tsx` is the main UI shell and route switch.
+- Main pages are:
+  - `frontend/src/pages/WorkflowPage.tsx` - SEO blog workflow
+  - `frontend/src/pages/ImageStudioPage.tsx` - Image Studio
+  - `frontend/src/pages/SocialAgentPage.tsx` - Social media agent
+  - `frontend/src/pages/SocialCalendarPage.tsx` - social post calendar/editor
+  - `frontend/src/pages/SettingsPage.tsx` - auth connections and brand settings
+
+**Backend entry:**
+- `backend_server.py` creates the FastAPI app, applies CORS, runs Alembic upgrade on boot, and mounts the shared API router.
+- `backend/__init__.py` aggregates routers from `auth`, `org`, `threads`, `images`, `social`, `social_agent`, and `workflow`.
+
+**LangGraph entry:**
+- `langgraph.json` maps graph id `seo_workflow` to `seoworkflow/graph.py:graph`.
+- `seoworkflow/graph.py` defines the SEO workflow state machine.
+- `seoworkflow/nodes.py` contains the actual node logic for topic generation, drafting, human review, image generation, and publish/archive.
+
+### Feature-to-Layer Mapping
+
+**1. SEO Blog**
+- Frontend entry: `frontend/src/pages/WorkflowPage.tsx`
+- Backend APIs: `backend/threads.py` and `backend/workflow.py`
+- LangGraph implementation: `seoworkflow/graph.py`, `seoworkflow/nodes.py`
+- Flow:
+  1. Frontend creates or loads a thread
+  2. Frontend starts workflow via backend
+  3. Backend calls LangGraph SDK (`threads.create`, `runs.create`, `threads.get_state`)
+  4. Frontend receives state via polling/SSE and resumes interrupts through backend
+
+**2. Image Studio**
+- Frontend entry: `frontend/src/pages/ImageStudioPage.tsx`
+- Backend APIs: `backend/images.py`
+- Image generation utility: `seoworkflow/utils/image_gen.py`
+- This feature does **not** use LangGraph. The backend directly handles upload, generate, gallery, delete, and image serving.
+
+**3. Social Media Agent**
+- Frontend entry: `frontend/src/pages/SocialAgentPage.tsx`
+- Calendar/editor entry: `frontend/src/pages/SocialCalendarPage.tsx`
+- Backend APIs: `backend/social_agent.py` and `backend/social.py`
+- Persistence: `backend/db/models.py` models `SocialCampaign` and `ScheduledPost`
+- This feature does **not** use LangGraph. It uses `deepagents.create_deep_agent` plus tools under `backend/tools/` and skill packs under `skills/`.
+
+### Important Routing Notes
+
+- SEO workflow frontend calls backend endpoints such as `/api/images/api/threads` and `/api/images/workflow/*`.
+- Image Studio frontend calls `/api/images/upload`, `/api/images/generate`, `/api/images/api/gallery`, `/api/images/delete`, and `/api/images/image/{filename}`.
+- Social agent frontend calls `/api/social/campaigns*`, `/api/social/posts*`, and auth-related social endpoints.
+- The backend is not a thin proxy. It owns auth, organization scoping, DB persistence, S3 integration, queue jobs, and orchestration of LangGraph/deep agent execution.
+
 ---
 
 ## Code Style Guidelines

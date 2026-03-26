@@ -1,6 +1,7 @@
 import React from 'react';
 import { Routes, Route, useLocation, Navigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
+import DashboardPage from './pages/DashboardPage';
 import WorkflowPage from './pages/WorkflowPage';
 import ImageStudioPage from './pages/ImageStudioPage';
 import SettingsPage from './pages/SettingsPage';
@@ -37,6 +38,7 @@ const AppContent: React.FC = () => {
      return <Navigate to="/login" />;
   }
 
+  const isDashboardActive = location.pathname === '/dashboard';
   const isWorkflowActive = location.pathname === '/';
   const isImageStudioActive = location.pathname === '/image-studio';
   const isSettingsActive = location.pathname === '/settings';
@@ -64,6 +66,9 @@ const AppContent: React.FC = () => {
               transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
               className="h-full"
             >
+              <div style={{ display: isDashboardActive ? 'block' : 'none', height: '100%' }}>
+          <DashboardPage isActive={isDashboardActive} />
+        </div>
               <div style={{ display: isWorkflowActive ? 'block' : 'none', height: '100%' }}>
           <WorkflowPage isActive={isWorkflowActive} />
         </div>
@@ -81,6 +86,7 @@ const AppContent: React.FC = () => {
         </div>
               
         <Routes>
+          <Route path="/dashboard" element={<></>} />
           <Route path="/" element={<></>} />
           <Route path="/image-studio" element={<></>} />
           <Route path="/settings" element={<></>} />

@@ -11,6 +11,8 @@ import re
 
 from langchain_core.tools import tool
 
+VALID_POST_TYPES = {"产品", "案例", "公司文化", "公司介绍", "展会", "其他"}
+
 
 @tool
 def save_posts_to_db(posts_json: str, campaign_id: int = 0) -> str:
@@ -21,7 +23,13 @@ def save_posts_to_db(posts_json: str, campaign_id: int = 0) -> str:
 
     参数:
       posts_json:  帖子列表 JSON 字符串。每条帖子格式：
-                   {"platform": "linkedin", "content": "...", "scheduled_at": "2026-02-25T10:00:00"}
+                   {
+                     "title": "帖子标题",
+                     "post_type": "产品|案例|公司文化|公司介绍|展会|其他",
+                     "platform": "linkedin",
+                     "content": "...",
+                     "scheduled_at": "2026-02-25T10:00:00"
+                   }
       campaign_id: 关联的 SocialCampaign ID（整数，0 表示独立帖子）
     """
     try:
@@ -33,12 +41,13 @@ def save_posts_to_db(posts_json: str, campaign_id: int = 0) -> str:
         return json.dumps({"error": "posts 列表为空"}, ensure_ascii=False)
 
     try:
-        saved_ids = _persist_posts(posts, campaign_id)
+        saved_posts = _persist_posts(posts, campaign_id)
         return json.dumps({
             "success": True,
-            "saved_count": len(saved_ids),
-            "post_ids": saved_ids,
-            "message": f"已成功排期 {len(saved_ids)} 条帖子。",
+            "saved_count": len(saved_posts),
+            "post_ids": [p["id"] for p in saved_posts],
+            "posts": saved_posts,
+            "message": f"已成功排期 {len(saved_posts)} 条帖子。",
         }, ensure_ascii=False)
     except Exception as exc:
         return json.dumps({"error": f"数据库写入失败: {exc}"}, ensure_ascii=False)
@@ -48,7 +57,8 @@ def save_posts_to_db(posts_json: str, campaign_id: int = 0) -> str:
 def get_campaign_posts(campaign_id: int) -> str:
     """
     查询指定 Campaign 下已生成的帖子列表。
-    返回 JSON 字符串，包含帖子 ID、平台、状态和内容摘要。
+    返回 JSON 字符串，包含帖子 ID、标题、帖子类型、平台、状态和内容摘要。
+    在生成新帖子前应先调用本工具，读取 existing_titles，避免标题冲突。
 
     参数:
       campaign_id: SocialCampaign ID
@@ -66,9 +76,12 @@ def get_campaign_posts(campaign_id: int) -> str:
         return json.dumps({
             "campaign_id": campaign_id,
             "post_count": len(posts),
+            "existing_titles": [p.title for p in posts if p.title],
             "posts": [
                 {
                     "id": p.id,
+                    "title": p.title,
+                    "post_type": p.post_type,
                     "platform": p.platform,
                     "status": p.status,
                     "content_preview": (p.content or "")[:100],
@@ -82,33 +95,52 @@ def get_campaign_posts(campaign_id: int) -> str:
 
 
 def _persist_posts(posts: list, campaign_id: int) -> list:
-    """将帖子写入数据库，返回 ID 列表。"""
+    """将帖子写入数据库，返回已保存的帖子元信息。"""
     from backend.db.session import SessionLocal
     from backend.db.models import ScheduledPost
 
     db = SessionLocal()
-    ids = []
+    saved_posts = []
     now = datetime.utcnow()
     schedule_plan = _build_schedule_plan(posts=posts, now=now)
     try:
+        existing_titles = set()
+        if campaign_id:
+            existing_posts = db.query(ScheduledPost).filter(ScheduledPost.campaign_id == campaign_id).all()
+            existing_titles = {_normalize_title_key(p.title) for p in existing_posts if p.title}
+
         for idx, post in enumerate(posts):
             platform = (post.get("platform") or "unknown").lower()
+            title = _make_unique_title(
+                _normalize_title(post.get("title"), post.get("content", "")),
+                existing_titles,
+            )
+            post_type = _normalize_post_type(post.get("post_type"))
             content = _normalize_content_for_platform(platform=platform, content=post.get("content", ""))
             scheduled_at = schedule_plan[idx]
 
             record = ScheduledPost(
                 campaign_id=campaign_id or None,
                 platform=platform,
+                title=title,
+                post_type=post_type,
                 content=content,
                 status="queued",
                 scheduled_at=scheduled_at,
             )
             db.add(record)
             db.flush()
-            ids.append(record.id)
+            saved_posts.append(
+                {
+                    "id": record.id,
+                    "title": title,
+                    "post_type": post_type,
+                    "platform": platform,
+                }
+            )
 
         db.commit()
-        return ids
+        return saved_posts
     except Exception:
         db.rollback()
         raise
@@ -126,6 +158,51 @@ def _parse_scheduled_at(value: Optional[str]) -> Optional[datetime]:
         return parsed
     except ValueError:
         return None
+
+
+def _normalize_title(title: Optional[str], content: Optional[str]) -> str:
+    raw = (title or "").strip()
+    if raw:
+        return re.sub(r"\s+", " ", raw)[:120]
+    fallback = (content or "").strip().splitlines()[0] if (content or "").strip() else "未命名帖子"
+    fallback = re.sub(r"\s+", " ", fallback)
+    return fallback[:120] or "未命名帖子"
+
+
+def _normalize_title_key(title: Optional[str]) -> str:
+    return re.sub(r"\s+", " ", (title or "").strip()).lower()
+
+
+def _make_unique_title(title: str, existing_titles: set[str]) -> str:
+    base = title[:110].strip() or "未命名帖子"
+    candidate = base
+    suffix = 2
+    while _normalize_title_key(candidate) in existing_titles:
+        candidate = f"{base[:100]} ({suffix})"
+        suffix += 1
+    existing_titles.add(_normalize_title_key(candidate))
+    return candidate
+
+
+def _normalize_post_type(value: Optional[str]) -> str:
+    raw = re.sub(r"\s+", "", str(value or ""))
+    if raw in VALID_POST_TYPES:
+        return raw
+    mapping = {
+        "product": "产品",
+        "products": "产品",
+        "case": "案例",
+        "case_study": "案例",
+        "companyculture": "公司文化",
+        "culture": "公司文化",
+        "companyintroduction": "公司介绍",
+        "companyintro": "公司介绍",
+        "introduction": "公司介绍",
+        "tradeshow": "展会",
+        "event": "展会",
+        "other": "其他",
+    }
+    return mapping.get(raw.lower(), "其他")
 
 
 def _build_schedule_plan(posts: list, now: datetime) -> List[datetime]:

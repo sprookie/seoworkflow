@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Calendar as CalendarIcon, Clock, Edit3, Save, X, RefreshCw, ChevronLeft, ChevronRight, Loader2 } from 'lucide-react';
+import { Calendar as CalendarIcon, Clock, Edit3, Save, X, RefreshCw, ChevronLeft, ChevronRight, Loader2, Trash2 } from 'lucide-react';
 import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
 
@@ -8,6 +8,8 @@ interface Post {
   id: number;
   campaign_id: number;
   campaign_name: string;
+  title?: string;
+  post_type?: string;
   platform: string;
   content: string;
   status: string;
@@ -20,6 +22,7 @@ interface SocialCalendarPageProps {
 
 export default function SocialCalendarPage({ isActive }: SocialCalendarPageProps) {
   const { token } = useAuth();
+  const POST_TYPE_OPTIONS = ['产品', '案例', '公司文化', '公司介绍', '展会', '其他'];
   const [posts, setPosts] = useState<Post[]>([]);
   const [loading, setLoading] = useState(true);
   
@@ -29,6 +32,8 @@ export default function SocialCalendarPage({ isActive }: SocialCalendarPageProps
   
   // Editing State
   const [editingPost, setEditingPost] = useState<Post | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editPostType, setEditPostType] = useState('其他');
   const [editContent, setEditContent] = useState('');
   const [editDate, setEditDate] = useState('');
   const [saving, setSaving] = useState(false);
@@ -55,6 +60,8 @@ export default function SocialCalendarPage({ isActive }: SocialCalendarPageProps
 
   const handleEditClick = (post: Post) => {
     setEditingPost(post);
+    setEditTitle(post.title || '');
+    setEditPostType(post.post_type || '其他');
     setEditContent(post.content);
     if (post.scheduled_at) {
       const d = new Date(post.scheduled_at);
@@ -75,6 +82,8 @@ export default function SocialCalendarPage({ isActive }: SocialCalendarPageProps
       }
 
       await axios.put(`/api/social/posts/${editingPost.id}`, {
+        title: editTitle,
+        post_type: editPostType,
         content: editContent,
         scheduled_at: isoDate || editingPost.scheduled_at
       }, {
@@ -85,6 +94,26 @@ export default function SocialCalendarPage({ isActive }: SocialCalendarPageProps
       fetchPosts(); 
     } catch (err) {
       alert("Failed to update post.");
+      console.error(err);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!editingPost) return;
+    const confirmed = window.confirm(`确认删除帖子「${editingPost.title || editingPost.platform}」吗？此操作不可撤销。`);
+    if (!confirmed) return;
+
+    try {
+      setSaving(true);
+      await axios.delete(`/api/social/posts/${editingPost.id}`, {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      setEditingPost(null);
+      fetchPosts();
+    } catch (err) {
+      alert("Failed to delete post.");
       console.error(err);
     } finally {
       setSaving(false);
@@ -187,7 +216,7 @@ export default function SocialCalendarPage({ isActive }: SocialCalendarPageProps
                   <div className="flex-1 flex flex-col gap-1 overflow-y-auto no-scrollbar">
                     {dayPosts.map(p => (
                       <div key={p.id} className={`text-[10px] text-white px-1.5 py-0.5 rounded truncate ${getPlatformColor(p.platform)}`}>
-                        {new Date(p.scheduled_at).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})} {p.platform}
+                        {new Date(p.scheduled_at).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})} {p.title || p.platform}
                       </div>
                     ))}
                   </div>
@@ -234,6 +263,11 @@ export default function SocialCalendarPage({ isActive }: SocialCalendarPageProps
                         <div className="flex items-center gap-2">
                           <span className={`w-2 h-2 rounded-full ${getPlatformColor(post.platform)}`}></span>
                           <span className="text-xs font-bold uppercase text-gray-700">{post.platform}</span>
+                          {post.post_type && (
+                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-gray-200 text-gray-700">
+                              {post.post_type}
+                            </span>
+                          )}
                         </div>
                         <button 
                           onClick={() => handleEditClick(post)}
@@ -243,6 +277,10 @@ export default function SocialCalendarPage({ isActive }: SocialCalendarPageProps
                         </button>
                       </div>
                       
+                      {post.title && (
+                        <h4 className="text-sm font-semibold text-gray-900 mb-2">{post.title}</h4>
+                      )}
+
                       <p className="text-sm text-gray-800 whitespace-pre-wrap mb-3 line-clamp-4">{post.content}</p>
                       
                       <div className="flex items-center gap-2 text-xs text-gray-500">
@@ -293,6 +331,28 @@ export default function SocialCalendarPage({ isActive }: SocialCalendarPageProps
               
               <div className="p-6 overflow-y-auto flex-1 flex flex-col gap-4">
                 <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-2">帖子标题</label>
+                  <input
+                    type="text"
+                    value={editTitle}
+                    onChange={e => setEditTitle(e.target.value)}
+                    placeholder="输入帖子标题"
+                    className="w-full px-4 py-2 border border-gray-200 rounded-xl focus:ring-2 focus:ring-[#F5C344] focus:border-transparent outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-2">帖子类型</label>
+                  <select
+                    value={editPostType}
+                    onChange={e => setEditPostType(e.target.value)}
+                    className="w-full px-4 py-2 border border-gray-200 rounded-xl focus:ring-2 focus:ring-[#F5C344] focus:border-transparent outline-none bg-white"
+                  >
+                    {POST_TYPE_OPTIONS.map(option => (
+                      <option key={option} value={option}>{option}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
                   <label className="block text-sm font-medium text-gray-700 mb-2">帖子内容 ({editingPost.platform})</label>
                   <textarea 
                     value={editContent}
@@ -312,6 +372,14 @@ export default function SocialCalendarPage({ isActive }: SocialCalendarPageProps
               </div>
               
               <div className="p-4 border-t border-gray-100 bg-gray-50 flex justify-end gap-3">
+                <button
+                  onClick={handleDelete}
+                  disabled={saving}
+                  className="flex items-center gap-2 px-4 py-2 text-red-600 hover:bg-red-50 rounded-xl transition-colors font-medium text-sm disabled:opacity-50"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  删除帖子
+                </button>
                 <button 
                   onClick={() => setEditingPost(null)}
                   className="px-4 py-2 text-gray-600 hover:bg-gray-200 rounded-xl transition-colors font-medium text-sm"

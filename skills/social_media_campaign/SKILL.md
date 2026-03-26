@@ -16,17 +16,20 @@ description: 为B2B公司生成结构化的季度社交媒体推文内容。适�
 2. 调用内置 `exec_shell` 在沙盒内完成解压（`unzip` / `tar -xf`），并通过 `ls` 或 `grep` 理解目录结构。  
 3. 调用 `parse_documents` 批量解析特殊文档（docx/pdf/odt/rtf/html/ipynb/csv 等），优先使用 pandoc，失败时自动回退。  
 4. 如仍有关键文本缺失，优先使用内置 `read_file` 读取重点文件进行补充。  
-5. 调用 `generate_text_with_llm` 完成：
+5. 在正式生成前，必须先调用 `get_campaign_posts(campaign_id)` 查看当前 campaign 已有帖子，读取 `existing_titles`，避免新标题与历史标题重复或高度近似。  
+6. 调用 `generate_text_with_llm` 完成：
    - 品牌与产品定位提取
    - 受众画像与内容支柱归纳
    - 多平台社媒帖文生成（至少 7 条）
    - 发布时间排期（ISO 时间）
-6. 构造 `posts_json` 并调用 `save_posts_to_db`，将帖子写入排期队列。  
-7. 最后调用 `get_campaign_posts` 复核写入结果并输出简要总结（写入条数、平台分布、时间范围）。
+7. 构造 `posts_json` 并调用 `save_posts_to_db`，将帖子写入排期队列。  
+8. 最后调用 `get_campaign_posts` 复核写入结果并输出简要总结（写入条数、平台分布、时间范围）。
 
 ### 输出与排期硬性要求
 
-- 每条帖子必须包含：`platform`、`content`、`scheduled_at`。  
+- 每条帖子必须包含：`title`、`post_type`、`platform`、`content`、`scheduled_at`。  
+- `post_type` 只能使用这 6 种之一：`产品`、`案例`、`公司文化`、`公司介绍`、`展会`、`其他`。  
+- 在生成前必须先读取 `existing_titles`，新标题不得与已有标题重复，也不要仅做微小措辞改写。  
 - `scheduled_at` 使用 ISO 8601（例如 `2026-03-01T10:00:00`）。  
 - 默认覆盖 `linkedin` 和 `twitter`；若用户指定平台，以用户指定为准。  
 - 文案必须基于素材事实，不得臆造具体客户名称、认证编号或财务数据。  

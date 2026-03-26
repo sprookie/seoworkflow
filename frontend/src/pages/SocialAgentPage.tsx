@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
-import { Play, Loader2, CheckCircle, AlertCircle, FileArchive, Calendar as CalendarIcon, Terminal } from 'lucide-react';
+import { Play, Loader2, CheckCircle, AlertCircle, FileArchive, Calendar as CalendarIcon, Terminal, Square } from 'lucide-react';
 import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
 
@@ -169,7 +169,7 @@ export default function SocialAgentPage({ isActive }: SocialAgentPageProps) {
   
   const [loading, setLoading] = useState(false);
   const [campaignId, setCampaignId] = useState<number | null>(null);
-  const [status, setStatus] = useState<string>('idle'); // idle, pending, running, done, error
+  const [status, setStatus] = useState<string>('idle'); // idle, pending, running, done, error, stopped
   const [events, setEvents] = useState<TraceEvent[]>([]);
   const [logs, setLogs] = useState<string>('');
   const displaySteps = buildDisplaySteps(events);
@@ -270,6 +270,20 @@ export default function SocialAgentPage({ isActive }: SocialAgentPageProps) {
     }
   };
 
+  const stopAgent = async () => {
+    if (!campaignId) return;
+    try {
+      setLoading(true);
+      const headers = { Authorization: `Bearer ${token}` };
+      const res = await axios.post(`/api/social/campaigns/${campaignId}/stop`, {}, { headers });
+      setStatus(res.data.status || 'stopped');
+    } catch (err: any) {
+      alert('终止失败: ' + (err.response?.data?.detail || err.message));
+    } finally {
+      setLoading(false);
+    }
+  };
+
   useEffect(() => {
     let interval: NodeJS.Timeout;
     if (campaignId && isActive && (status === 'pending' || status === 'running')) {
@@ -285,7 +299,7 @@ export default function SocialAgentPage({ isActive }: SocialAgentPageProps) {
           setLogs(campRes.data.agent_log || '');
           setEvents(traceRes.data.events || []);
           
-          if (campRes.data.status === 'done' || campRes.data.status === 'error') {
+          if (['done', 'error', 'stopped'].includes(campRes.data.status)) {
             clearInterval(interval);
           }
         } catch (err) {
@@ -393,6 +407,17 @@ export default function SocialAgentPage({ isActive }: SocialAgentPageProps) {
               >
                 使用 Meco Demo 素材测试
               </button>
+
+              {(status === 'pending' || status === 'running') && campaignId && (
+                <button
+                  onClick={stopAgent}
+                  disabled={loading}
+                  className="w-full flex items-center justify-center gap-2 py-3 bg-red-50 text-red-700 font-semibold rounded-xl hover:bg-red-100 transition-all disabled:opacity-50 border border-red-200"
+                >
+                  <Square className="w-4 h-4" />
+                  手动终止当前任务
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -421,6 +446,12 @@ export default function SocialAgentPage({ isActive }: SocialAgentPageProps) {
               <div className="ml-auto flex items-center text-red-400 text-xs font-mono">
                 <AlertCircle className="w-3 h-3 mr-1" />
                 Error
+              </div>
+            )}
+            {status === 'stopped' && (
+              <div className="ml-auto flex items-center text-orange-300 text-xs font-mono">
+                <Square className="w-3 h-3 mr-1" />
+                Stopped
               </div>
             )}
           </div>

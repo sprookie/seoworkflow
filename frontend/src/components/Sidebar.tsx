@@ -10,7 +10,8 @@ import {
   Image,
   Share2,
   Calendar,
-  Activity
+  Activity,
+  Home
 } from 'lucide-react';
 import clsx from 'clsx';
 import { twMerge } from 'tailwind-merge';
@@ -31,6 +32,12 @@ interface NavItem {
 const navItems: NavItem[] = [
   {
     id: 'dashboard',
+    label: '首页看板',
+    icon: <Home className="w-5 h-5" />,
+    path: '/dashboard',
+  },
+  {
+    id: 'seo-blog',
     label: 'SEO博客',
     icon: <FileText className="w-5 h-5" />,
     path: '/',
