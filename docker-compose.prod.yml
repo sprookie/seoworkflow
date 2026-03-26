@@ -1,0 +1,258 @@
+# Docker Compose 生产环境配置
+# 使用方法: docker-compose -f docker-compose.prod.yml up -d
+
+services:
+  # ==========================================================================
+  # 反向代理层
+  # ==========================================================================
+  caddy:
+    image: caddy:2-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"  # HTTP/3 支持
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+      - caddy_logs:/var/log/caddy
+    depends_on:
+      frontend:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - frontend_net
+      - backend_net  # 需要访问 langgraph 服务
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  # ==========================================================================
+  # 前端层 (Nginx 静态托管)
+  # ==========================================================================
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.prod
+    expose:
+      - "80"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/nginx-health > /dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+    networks:
+      - frontend_net
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+
+  # ==========================================================================
+  # 后端 API 层
+  # ==========================================================================
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend.prod
+    expose:
+      - "8001"
+    env_file:
+      - .env
+    environment:
+      - POSTGRES_URI=postgresql+psycopg://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/seoworkflow
+      - REDIS_URL=redis://redis:6379/0
+      - LANGGRAPH_URL=http://langgraph:8123
+      - SOCIAL_AGENT_MECO_ARCHIVE=/shared/social_agent_assets/meco材料.zip
+      - SOCIAL_AGENT_SHARED_DIR=/shared/social_agent_assets
+      - SOCIAL_AGENT_WORKSPACE_DIR=/shared/social_agent_workspaces
+      # S3 图片存储配置
+      - AWS_REGION=${AWS_REGION:-us-west-1}
+      - S3_BUCKET=${S3_BUCKET:-seoworkflow-prod-images}
+      - S3_PRESIGN_EXPIRES_SECONDS=${S3_PRESIGN_EXPIRES_SECONDS:-3600}
+      - PYTHONDONTWRITEBYTECODE=1
+      - PYTHONUNBUFFERED=1
+    volumes:
+      # 仅挂载持久化数据目录，不挂载源码
+      - uploaded_images:/app/uploaded_images
+      - generated_images:/app/generated_images
+      - ./.runtime/social_agent_assets:/shared/social_agent_assets
+      - ./.runtime/social_agent_workspaces:/shared/social_agent_workspaces
+      - ./.runtime/social_agent_traces:/tmp/social_agent_traces
+      - ./meco材料.zip:/shared/social_agent_assets/meco材料.zip:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      langgraph:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8001/healthz"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    restart: unless-stopped
+    networks:
+      - frontend_net
+      - backend_net
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+
+  # ==========================================================================
+  # 后台任务 Worker
+  # ==========================================================================
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend.prod
+    command: ["rq", "worker", "--url", "redis://redis:6379/0", "publish"]
+    env_file:
+      - .env
+    environment:
+      - POSTGRES_URI=postgresql+psycopg://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/seoworkflow
+      - REDIS_URL=redis://redis:6379/0
+      - LANGGRAPH_URL=http://langgraph:8123
+      - SOCIAL_AGENT_MECO_ARCHIVE=/shared/social_agent_assets/meco材料.zip
+      - SOCIAL_AGENT_SHARED_DIR=/shared/social_agent_assets
+      - SOCIAL_AGENT_WORKSPACE_DIR=/shared/social_agent_workspaces
+      # S3 图片存储配置 (Worker 发布时需要)
+      - AWS_REGION=${AWS_REGION:-us-west-1}
+      - S3_BUCKET=${S3_BUCKET:-seoworkflow-prod-images}
+      - PYTHONDONTWRITEBYTECODE=1
+      - PYTHONUNBUFFERED=1
+    volumes:
+      - uploaded_images:/app/uploaded_images
+      - generated_images:/app/generated_images
+      - ./.runtime/social_agent_assets:/shared/social_agent_assets
+      - ./.runtime/social_agent_workspaces:/shared/social_agent_workspaces
+      - ./.runtime/social_agent_traces:/tmp/social_agent_traces
+      - ./meco材料.zip:/shared/social_agent_assets/meco材料.zip:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    # Worker 健康检查：检查 Redis 连接 (RQ worker 依赖 Redis)
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import redis; r=redis.from_url('redis://redis:6379/0'); r.ping()\" || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    restart: unless-stopped
+    networks:
+      - backend_net
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+      replicas: 2
+
+  # ==========================================================================
+  # LangGraph 服务 (独立)
+  # ==========================================================================
+  langgraph:
+    build:
+      context: .
+      dockerfile: Dockerfile.langgraph
+    expose:
+      - "8123"
+    env_file:
+      - .env
+    environment:
+      - PYTHONDONTWRITEBYTECODE=1
+      - PYTHONUNBUFFERED=1
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8123/ok"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    restart: unless-stopped
+    networks:
+      - backend_net
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+
+  # ==========================================================================
+  # 数据层
+  # ==========================================================================
+  postgres:
+    image: postgres:15-alpine
+    # 不对外暴露端口，仅内部网络访问
+    expose:
+      - "5432"
+    environment:
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-postgres}
+      - POSTGRES_DB=seoworkflow
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d seoworkflow"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+    networks:
+      - backend_net
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  redis:
+    image: redis:7-alpine
+    # 不对外暴露端口，仅内部网络访问
+    expose:
+      - "6379"
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    restart: unless-stopped
+    networks:
+      - backend_net
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+# ==========================================================================
+# 网络隔离
+# ==========================================================================
+networks:
+  frontend_net:
+    driver: bridge
+  backend_net:
+    driver: bridge
+    # 注意：不设置 internal: true，因为 LangGraph/Backend 需要访问外部 LLM API
+
+# ==========================================================================
+# 持久化卷
+# ==========================================================================
+volumes:
+  postgres_data:
+  redis_data:
+  caddy_data:
+  caddy_config:
+  caddy_logs:
+  uploaded_images:
+  generated_images:

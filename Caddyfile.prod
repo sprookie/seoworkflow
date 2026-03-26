@@ -1,0 +1,63 @@
+# Caddyfile 生产环境配置
+# 使用方法: 将此文件挂载到 /etc/caddy/Caddyfile
+{
+    # 使用 Let's Encrypt 生产证书
+    acme_ca https://acme-v02.api.letsencrypt.org/directory
+}
+
+# 主域名
+snapop.ai {
+    # 启用压缩
+    encode gzip zstd
+
+    # 安全头
+    header {
+        X-Frame-Options "SAMEORIGIN"
+        X-Content-Type-Options "nosniff"
+        X-XSS-Protection "1; mode=block"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        -Server
+    }
+
+    # 后端 API 路由 (需要鉴权)
+    handle_path /api/images/* {
+        reverse_proxy backend:8001 {
+            health_uri /healthz
+            health_interval 30s
+            health_timeout 10s
+        }
+    }
+
+    # LangGraph API 路由 (仅内部访问，通过后端代理)
+    # 注意：生产环境中 LangGraph 不直接对外暴露
+    # 如果需要直接访问，请添加 IP 白名单或 API Key 验证
+    # handle_path /api/langgraph/* {
+    #     @allowed {
+    #         remote_ip 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16
+    #     }
+    #     reverse_proxy @allowed langgraph:8123
+    # }
+
+    # 前端静态资源
+    handle {
+        reverse_proxy frontend:80 {
+            health_uri /nginx-health
+            health_interval 30s
+            health_timeout 5s
+        }
+    }
+
+    # 访问日志
+    log {
+        output file /var/log/caddy/access.log {
+            roll_size 100mb
+            roll_keep 10
+        }
+        format json
+    }
+}
+
+# www 重定向
+www.snapop.ai {
+    redir https://snapop.ai{uri} permanent
+}
