@@ -1,41 +1,31 @@
-# Backend Dockerfile (生产环境)
-FROM python:3.11-slim
+# FastAPI 网关 / 后台 Worker / 调度器 共享生产镜像（无状态）
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/app
 
 WORKDIR /app
 
-# 安装系统依赖
-RUN apt-get update && apt-get install -y \
-    build-essential \
+RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     pandoc \
     poppler-utils \
-    unzip \
-    zip \
     && rm -rf /var/lib/apt/lists/*
 
-# 复制依赖文件并安装
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# 复制源代码 (不挂载，直接内置)
 COPY backend/ ./backend/
-COPY seoworkflow/ ./seoworkflow/
-COPY backend_server.py .
+COPY skills/ ./skills/
 COPY alembic/ ./alembic/
-COPY alembic.ini .
+COPY backend_server.py alembic.ini ./
 
-# 创建必要目录
-RUN mkdir -p uploaded_images generated_images
-
-# 创建非 root 用户
 RUN useradd -m -u 1000 appuser && chown -R appuser:appuser /app
 USER appuser
 
-# 健康检查
+EXPOSE 8001
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
     CMD curl -f http://localhost:8001/healthz || exit 1
 
-EXPOSE 8001
-
-# 生产环境启动命令
 CMD ["uvicorn", "backend_server:app", "--host", "0.0.0.0", "--port", "8001", "--workers", "2"]

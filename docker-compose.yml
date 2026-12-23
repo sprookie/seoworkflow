@@ -1,102 +1,90 @@
-version: '3.8'
+# 本地开发编排（单进程 DeepAgent，无公网 LangGraph 服务）
+name: seoworkflow-dev
 
 services:
   caddy:
     image: caddy:2-alpine
-    ports:
-      - "80:80"
-      - "443:443"
+    ports: ["80:80", "443:443"]
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
-    depends_on:
-      - frontend
-      - backend
+    depends_on: [frontend, backend]
     restart: unless-stopped
 
   backend:
     build:
       context: .
       dockerfile: Dockerfile.backend
-    ports:
-      - "8001:8001"
-      # - "8123:8123" # P0-2: Disable public access to LangGraph API for security
-    env_file:
-      - .env
+    ports: ["8001:8001"]
+    env_file: [.env]
     environment:
-      - POSTGRES_URI=postgresql+psycopg://postgres:postgres@postgres:5432/seoworkflow
-      - REDIS_URL=redis://redis:6379/0
-      - AWS_REGION=us-west-1
-      - S3_BUCKET=seoworkflow-prod-images
-      - PYTHONDONTWRITEBYTECODE=1
-      - CORS_ORIGINS=https://snapop.ai,http://snapop.ai,http://localhost:5173
-      - LINKEDIN_REDIRECT_URI=https://snapop.ai/settings/callback/linkedin
+      POSTGRES_URI: postgresql+psycopg://postgres:postgres@postgres:5432/seoworkflow
+      REDIS_URL: redis://redis:6379/0
+      AGENT_RUNNER_MODE: inprocess
+      AGENT_STORE_MODE: memory
+      AGENT_LEASE_MODE: redis
+      CORS_ORIGINS: https://snapop.ai,http://snapop.ai,http://localhost:5173
     volumes:
       - .:/app
       - /app/.venv
-      - /app/__pycache__
-      - ./generated_images:/app/generated_images
-      - ./uploaded_images:/app/uploaded_images
-    depends_on:
-      - postgres
-      - redis
+    depends_on: [postgres, redis]
     restart: unless-stopped
 
   worker:
     build:
       context: .
       dockerfile: Dockerfile.backend
-    command: ["sh", "-c", "rq worker --url ${REDIS_URL:-redis://redis:6379/0} publish"]
-    env_file:
-      - .env
+    command: ["rq", "worker", "--url", "redis://redis:6379/0", "publish"]
+    env_file: [.env]
     environment:
-      - POSTGRES_URI=postgresql+psycopg://postgres:postgres@postgres:5432/seoworkflow
-      - REDIS_URL=redis://redis:6379/0
-      - AWS_REGION=us-west-1
-      - S3_BUCKET=seoworkflow-prod-images
-      - PYTHONDONTWRITEBYTECODE=1
+      POSTGRES_URI: postgresql+psycopg://postgres:postgres@postgres:5432/seoworkflow
+      REDIS_URL: redis://redis:6379/0
     volumes:
       - .:/app
       - /app/.venv
-      - /app/__pycache__
-      - ./generated_images:/app/generated_images
-      - ./uploaded_images:/app/uploaded_images
-    depends_on:
-      - postgres
-      - redis
+    depends_on: [postgres, redis]
+    restart: unless-stopped
+
+  scheduler:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    command: ["python", "-m", "backend.scheduler"]
+    env_file: [.env]
+    environment:
+      POSTGRES_URI: postgresql+psycopg://postgres:postgres@postgres:5432/seoworkflow
+      REDIS_URL: redis://redis:6379/0
+    volumes:
+      - .:/app
+      - /app/.venv
+    depends_on: [postgres, redis]
     restart: unless-stopped
 
   frontend:
     build:
       context: ./frontend
       dockerfile: Dockerfile
-    ports:
-      - "5173:5173"
+    ports: ["5173:5173"]
     environment:
-      - VITE_API_URL=http://backend:8001
-      - VITE_PROXY_TARGET=http://backend:8001
-      - VITE_LANGGRAPH_TARGET=http://backend:8123
-    depends_on:
-      - backend
+      VITE_PROXY_TARGET: http://backend:8001
+      VITE_SOCIAL_PROXY_TARGET: http://backend:8001
+    depends_on: [backend]
     restart: unless-stopped
 
   postgres:
     image: postgres:15-alpine
-    ports:
-      - "5432:5432"
+    ports: ["5432:5432"]
     environment:
-      - POSTGRES_USER=postgres
-      - POSTGRES_PASSWORD=postgres
-      - POSTGRES_DB=seoworkflow
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: seoworkflow
+    volumes: [postgres_data:/var/lib/postgresql/data]
     restart: unless-stopped
 
   redis:
     image: redis:7-alpine
-    ports:
-      - "6379:6379"
+    ports: ["6379:6379"]
     restart: unless-stopped
 
 volumes:

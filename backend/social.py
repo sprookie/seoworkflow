@@ -146,7 +146,7 @@ def linkedin_auth_url(request: Request):
         raise HTTPException(status_code=400, detail="LinkedIn Client ID not configured in .env")
 
     redirect_uri = _get_redirect_uri("linkedin")
-    scope = "openid profile email w_organization_social r_organization_social rw_organization_admin"
+    scope = "openid profile email w_member_social w_organization_social r_organization_social rw_organization_admin"
     state = os.urandom(16).hex()
 
     print("\n[DEBUG] LinkedIn Auth Request:")

@@ -28,7 +28,7 @@ from backend.config import (
 )
 from backend.db.models import Image, User
 from backend.db.session import get_db
-from seoworkflow.utils.image_gen import generate_image
+from backend.image_gen import generate_image
 
 router = APIRouter()
 

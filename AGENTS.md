@@ -31,17 +31,15 @@ sudo docker-compose -f docker-compose.prod.yml ps
 # Install dependencies
 pip install -r requirements.txt
 
-# Run backend server (development)
+# Run backend server (development; AGENT_RUNNER_MODE=inprocess)
 uvicorn backend_server:app --reload --host 0.0.0.0 --port 8001
-
-# Run LangGraph server (development)
-langgraph dev --host 0.0.0.0 --port 8123
 
 # Database migrations
 alembic upgrade head
 alembic revision --autogenerate -m "description"
 
-# No formal test suite currently - manual testing via API
+# Test suite
+pytest tests/ -q
 ```
 
 ### Frontend (React + TypeScript + Vite)
@@ -92,7 +90,7 @@ The core request path is `frontend -> backend -> langgraph server` for SEO blog 
 **Frontend entry:**
 - `frontend/src/App.tsx` is the main UI shell and route switch.
 - Main pages are:
-  - `frontend/src/pages/WorkflowPage.tsx` - SEO blog workflow
+  - `frontend/src/pages/AgentChatPage.tsx` - unified content agent chat (SEO writing + social media + HITL)
   - `frontend/src/pages/ImageStudioPage.tsx` - Image Studio
   - `frontend/src/pages/SocialAgentPage.tsx` - Social media agent
   - `frontend/src/pages/SocialCalendarPage.tsx` - social post calendar/editor
@@ -100,24 +98,26 @@ The core request path is `frontend -> backend -> langgraph server` for SEO blog 
 
 **Backend entry:**
 - `backend_server.py` creates the FastAPI app, applies CORS, runs Alembic upgrade on boot, and mounts the shared API router.
-- `backend/__init__.py` aggregates routers from `auth`, `org`, `threads`, `images`, `social`, `social_agent`, and `workflow`.
+- `backend/__init__.py` aggregates routers from `auth`, `brand_profiles`, `articles`, `threads`, `images`, `social`, `social_agent`, `materials`, `agent_gateway`, `social_dashboard`.
 
 **LangGraph entry:**
-- `langgraph.json` maps graph id `seo_workflow` to `seoworkflow/graph.py:graph`.
-- `seoworkflow/graph.py` defines the SEO workflow state machine.
-- `seoworkflow/nodes.py` contains the actual node logic for topic generation, drafting, human review, image generation, and publish/archive.
+- `langgraph.json` maps graph id `content_agent` to `agent/graph.py:agent`.
+- `agent/graph.py` builds one DeepAgent orchestrator with two isolated subagents declared in `agent/subagents.py` (`seo-writer`, `social-media`).
+- `agent/backends.py` configures `CompositeBackend` (`StoreBackend` per-user namespace + read-only skill mounts) and `FilesystemPermission`.
+- `skills/seo_writing/SKILL.md` and `skills/social_media/SKILL.md` are versioned, read-only skill specs.
 
 ### Feature-to-Layer Mapping
 
-**1. SEO Blog**
-- Frontend entry: `frontend/src/pages/WorkflowPage.tsx`
-- Backend APIs: `backend/threads.py` and `backend/workflow.py`
-- LangGraph implementation: `seoworkflow/graph.py`, `seoworkflow/nodes.py`
+**1. SEO Blog & Social Media**
+- Frontend entry: `frontend/src/pages/AgentChatPage.tsx`
+- Backend APIs: `backend/agent_gateway.py` (`/api/agent/*`), `backend/articles.py`, `backend/materials.py`
+- Agent implementation: `agent/graph.py`, `agent/subagents.py`, `agent/tools.py`
 - Flow:
-  1. Frontend creates or loads a thread
-  2. Frontend starts workflow via backend
-  3. Backend calls LangGraph SDK (`threads.create`, `runs.create`, `threads.get_state`)
-  4. Frontend receives state via polling/SSE and resumes interrupts through backend
+  1. Frontend creates or loads a thread (`POST /api/agent/threads`)
+  2. Frontend streams a turn with SSE (`POST /api/agent/threads/{id}/stream`); gateway forces `context={"user_id": jwt user.id}`
+  3. Main agent delegates to `seo-writer` or `social-media` via native `task` tool
+  4. HITL interrupts are resumed via `POST /api/agent/threads/{id}/resume` with `Command(resume=...)`
+  5. Articles can be downloaded as Markdown from `/api/articles/{id}/export`
 
 **2. Image Studio**
 - Frontend entry: `frontend/src/pages/ImageStudioPage.tsx`
@@ -281,17 +281,16 @@ if state.get("auto_mode", False):
 @router.post("/endpoint")
 async def endpoint(
     current_user: User = Depends(get_current_user),
-    current_org: Organization = Depends(get_current_org),
     db: Session = Depends(get_db),
 ):
-    # All authenticated endpoints require user + org
+    # All authenticated endpoints are user-scoped (user_id NOT NULL), organization has been removed
 ```
 
 **S3 Image Storage:**
 ```python
 # Always use S3 for image storage (not local filesystem)
 client = _get_s3_client()
-key = _s3_key_for_generated(org.id, filename)
+key = _s3_key_for_generated(current_user.id, filename)
 await asyncio.to_thread(upload_to_s3, client, file, key)
 ```
 

@@ -1,33 +1,16 @@
 """S1 用户级租户收口验收测试：跨用户读写全部隔离，工具从 runtime 取 user_id。"""
-import io
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
-import zipfile
 from pathlib import Path
 
-from langchain_core.messages import AIMessage
-from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
-from langchain.agents import create_agent
-import pytest
-from sqlalchemy.orm import Session
+from conftest import _run_tools_as
 
-from backend.db.models import Article, Image, ScheduledPost, SocialCampaign, Thread
+from backend.db.models import Image, ScheduledPost, SocialCampaign, Thread
 from backend.db.session import SessionLocal
-
-
-class _FakeToolModel(GenericFakeChatModel):
-    def bind_tools(self, tools, **kwargs):
-        return self
-
-
-def _run_tools_as(user_id: int, tool_calls: list[dict], tools: list) -> list[str]:
-    messages = [AIMessage(content="", tool_calls=[tc]) for tc in tool_calls] + [AIMessage(content="done")]
-    agent = create_agent(model=_FakeToolModel(messages=iter(messages)), tools=tools, context_schema=dict)
-    out = agent.invoke({"messages": [("user", "run")]}, context={"user_id": user_id})
-    return [m.content for m in out["messages"] if getattr(m, "type", None) == "tool"]
 
 
 def test_register_creates_no_org(client):
@@ -177,7 +160,6 @@ def test_alembic_legacy_org_upgrade_and_downgrade():
     repo_root = str(Path(__file__).resolve().parents[1])
 
     subprocess.run([py, "-m", "alembic", "upgrade", "0005_post_title_type"], env=env, cwd=repo_root, check=True, capture_output=True)
-    import sqlite3
     conn = sqlite3.connect(str(db_path))
     conn.executescript("""
         INSERT INTO users (id, username, hashed_password) VALUES (1, 'u1', 'x'), (2, 'u2', 'y');
