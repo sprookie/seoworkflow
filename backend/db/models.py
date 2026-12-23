@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import Column, DateTime, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import relationship
 
 from backend.db.session import Base
@@ -171,3 +171,32 @@ class ScheduledPost(Base):
 
     user = relationship("User")
     campaign = relationship("SocialCampaign", back_populates="posts")
+
+
+class AgentRun(Base):
+    """一次 Agent 执行记录（用户级、租约与取消状态落库，替代进程内字典）。"""
+
+    __tablename__ = "agent_runs"
+    __table_args__ = (
+        Index("idx_agent_runs_user_created", "user_id", "created_at"),
+        Index("idx_agent_runs_thread_status", "thread_id", "status"),
+    )
+
+    id = Column(String(64), primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    thread_id = Column(String(128), nullable=False)
+    run_kind = Column(String(32), default="chat", nullable=False)  # chat / resume / campaign
+    # queued | running | interrupted | done | error | cancelled
+    status = Column(String(32), default="queued", nullable=False)
+    campaign_id = Column(Integer, ForeignKey("social_campaigns.id"), nullable=True)
+    external_run_id = Column(String(128), nullable=True)  # LangGraph Server run_id
+    cancel_requested = Column(Boolean, default=False, nullable=False)
+    lease_owner = Column(String(128), nullable=True)
+    lease_expires_at = Column(DateTime, nullable=True)
+    error = Column(Text, nullable=True)
+    result_preview = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    user = relationship("User")
+    campaign = relationship("SocialCampaign")
