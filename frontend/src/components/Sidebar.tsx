@@ -38,7 +38,7 @@ const navItems: NavItem[] = [
   },
   {
     id: 'seo-blog',
-    label: 'SEO博客',
+    label: '内容 Agent',
     icon: <FileText className="w-5 h-5" />,
     path: '/',
   },

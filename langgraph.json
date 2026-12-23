@@ -1,8 +1,7 @@
 {
   "graphs": {
-    "seo_workflow": "./seoworkflow/graph.py:graph"
+    "content_agent": "./agent/graph.py:agent"
   },
   "env": ".env",
-  "python_version": "3.11",
-  "dependencies": ["."]
+  "python_version": "3.12"
 }

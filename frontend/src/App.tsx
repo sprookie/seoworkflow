@@ -2,7 +2,7 @@ import React from 'react';
 import { Routes, Route, useLocation, Navigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import DashboardPage from './pages/DashboardPage';
-import WorkflowPage from './pages/WorkflowPage';
+import AgentChatPage from './pages/AgentChatPage';
 import ImageStudioPage from './pages/ImageStudioPage';
 import SettingsPage from './pages/SettingsPage';
 import AuthCallbackPage from './pages/AuthCallbackPage';
@@ -70,7 +70,7 @@ const AppContent: React.FC = () => {
           <DashboardPage isActive={isDashboardActive} />
         </div>
               <div style={{ display: isWorkflowActive ? 'block' : 'none', height: '100%' }}>
-          <WorkflowPage isActive={isWorkflowActive} />
+          <AgentChatPage isActive={isWorkflowActive} />
         </div>
               <div style={{ display: isImageStudioActive ? 'block' : 'none', height: '100%' }}>
           <ImageStudioPage isActive={isImageStudioActive} />
