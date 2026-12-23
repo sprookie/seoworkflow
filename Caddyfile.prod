@@ -1,26 +1,29 @@
 # Caddyfile 生产环境配置
-# 使用方法: 将此文件挂载到 /etc/caddy/Caddyfile
+# docker-compose.prod.yml 挂载本文件为 /etc/caddy/Caddyfile
 {
-    # 使用 Let's Encrypt 生产证书
     acme_ca https://acme-v02.api.letsencrypt.org/directory
+    servers {
+        client_ip_headers X-Forwarded-For X-Real-IP
+        trusted_proxies private_ranges
+    }
 }
 
-# 主域名
-snapop.ai {
-    # 启用压缩
+{$DOMAIN:snapop.ai} {
     encode gzip zstd
 
-    # 安全头
     header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
         X-Frame-Options "SAMEORIGIN"
         X-Content-Type-Options "nosniff"
-        X-XSS-Protection "1; mode=block"
         Referrer-Policy "strict-origin-when-cross-origin"
         -Server
     }
 
-    # 后端 API 路由 (需要鉴权)
-    handle_path /api/images/* {
+    # 社媒 / Agent 网关：后端 router 自带 /api/social 前缀，因此用 handle（不剥前缀）
+    handle /api/social/* {
+        request_body {
+            max_size 50MB
+        }
         reverse_proxy backend:8001 {
             health_uri /healthz
             health_interval 30s
@@ -28,17 +31,20 @@ snapop.ai {
         }
     }
 
-    # LangGraph API 路由 (仅内部访问，通过后端代理)
-    # 注意：生产环境中 LangGraph 不直接对外暴露
-    # 如果需要直接访问，请添加 IP 白名单或 API Key 验证
-    # handle_path /api/langgraph/* {
-    #     @allowed {
-    #         remote_ip 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16
-    #     }
-    #     reverse_proxy @allowed langgraph:8123
-    # }
+    # 图片与账号认证等业务接口：剥掉 /api/images 前缀转发给 FastAPI
+    handle_path /api/images/* {
+        request_body {
+            max_size 25MB
+        }
+        reverse_proxy backend:8001 {
+            health_uri /healthz
+            health_interval 30s
+            health_timeout 10s
+        }
+    }
 
-    # 前端静态资源
+    # 注意：LangGraph Server 永不直接暴露公网。所有 Agent 调用必须经 FastAPI 鉴权后转发。
+
     handle {
         reverse_proxy frontend:80 {
             health_uri /nginx-health
@@ -47,7 +53,6 @@ snapop.ai {
         }
     }
 
-    # 访问日志
     log {
         output file /var/log/caddy/access.log {
             roll_size 100mb
@@ -57,7 +62,6 @@ snapop.ai {
     }
 }
 
-# www 重定向
-www.snapop.ai {
-    redir https://snapop.ai{uri} permanent
+www.{$DOMAIN:snapop.ai} {
+    redir https://{$DOMAIN:snapop.ai}{uri} permanent
 }

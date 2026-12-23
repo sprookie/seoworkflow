@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import hmac
 import json
 import mimetypes
 import os
@@ -15,6 +16,7 @@ from pydantic import BaseModel
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from backend import config
 from backend.auth import get_current_user, get_current_user_from_cookie_or_header
 from backend.config import (
     API_KEY,
@@ -259,12 +261,14 @@ async def generate_internal(
     authorization: Optional[str] = Header(None),
     db: Session = Depends(get_db),
 ):
-    """Internal endpoint for LangGraph n9c node. Uses API key auth instead of user session."""
-    internal_key = os.getenv("BACKEND_API_KEY") or os.getenv("OPENROUTER_API_KEY")
+    """Internal endpoint for service-to-service image generation. Uses dedicated INTERNAL_SERVICE_TOKEN."""
+    internal_key = config.INTERNAL_SERVICE_TOKEN
+    if not internal_key:
+        raise HTTPException(status_code=503, detail="Internal service token is not configured")
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Missing Authorization header")
     token = authorization.split(" ", 1)[1]
-    if token != internal_key:
+    if not hmac.compare_digest(token.encode("utf-8"), internal_key.encode("utf-8")):
         raise HTTPException(status_code=403, detail="Invalid API key")
     if not API_KEY:
         raise HTTPException(status_code=500, detail="API Key not configured on server")

@@ -208,6 +208,19 @@ __marimo__/
 
 frontend/node_modules/
 
-.png
-.jpg
-.db
+# 运行时产物与本地数据（不入库）
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+*.sqlite3-*
+/uploaded_images/
+/generated_images/
+/.runtime/
+/api-1.json
+/test_article
+/ScreenShot_*.png
+/meco材料.zip
+*.log
+.env.*
+*.tsbuildinfo

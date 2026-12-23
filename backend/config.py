@@ -22,6 +22,14 @@ REFRESH_TOKEN_EXPIRE_DAYS = 7
 LANGGRAPH_URL = os.getenv("LANGGRAPH_URL", "http://localhost:8123")
 LANGGRAPH_API_KEY = os.getenv("LANGGRAPH_API_KEY")
 
+# 内部服务间调用凭证（独立于 LLM API Key，禁止回退到 OPENROUTER_API_KEY）
+# 生产环境必须显式配置强随机值；未配置时 /generate-internal 一律拒绝服务。
+INTERNAL_SERVICE_TOKEN = os.getenv("INTERNAL_SERVICE_TOKEN")
+
+# 社媒 OAuth / 第三方 Token 加密密钥（Fernet urlsafe-base64 32 字节密钥，支持逗号分隔多 key 轮换）
+# 生成方式：python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+TOKEN_ENCRYPTION_KEY = os.getenv("TOKEN_ENCRYPTION_KEY")
+
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
 
 AWS_REGION = os.getenv("AWS_REGION")

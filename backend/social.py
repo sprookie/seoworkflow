@@ -5,35 +5,59 @@ from datetime import datetime, timedelta
 from typing import Optional
 
 try:
-    from cryptography.fernet import Fernet, InvalidToken
+    from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 except Exception:
     Fernet = None
+    MultiFernet = None
     InvalidToken = Exception
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from sqlalchemy.orm import Session
 
 from backend.auth import get_client_ip, get_current_user, rate_limiter
-from backend.config import SECRET_KEY
+from backend.config import SECRET_KEY, TOKEN_ENCRYPTION_KEY
 from backend.db.models import SocialConnection, User
 from backend.db.session import get_db
 
 router = APIRouter()
 
 
+def _legacy_derived_key() -> bytes:
+    """旧版由 SECRET_KEY 派生的 Fernet 密钥，仅用于解密历史数据并自动迁移。"""
+    return base64.urlsafe_b64encode(hashlib.sha256(SECRET_KEY.encode("utf-8")).digest())
+
+
 def _build_fernet():
-    if not Fernet:
+    if not Fernet or not MultiFernet:
         return None
-    key_bytes = hashlib.sha256(SECRET_KEY.encode("utf-8")).digest()
-    fernet_key = base64.urlsafe_b64encode(key_bytes)
-    return Fernet(fernet_key)
+    raw_keys = os.getenv("TOKEN_ENCRYPTION_KEYS") or TOKEN_ENCRYPTION_KEY or ""
+    keys = [k.strip() for k in raw_keys.split(",") if k.strip()]
+    if not keys:
+        if os.getenv("ALLOW_INSECURE_DEV_SECRET", "").lower() in {"1", "true", "yes"}:
+            return Fernet(_legacy_derived_key())
+        raise RuntimeError("TOKEN_ENCRYPTION_KEY is not configured")
+    try:
+        primary = Fernet(keys[0].encode("utf-8"))
+        decryptors = [primary] + [Fernet(k.encode("utf-8")) for k in keys[1:]] + [Fernet(_legacy_derived_key())]
+        return MultiFernet(decryptors) if len(decryptors) > 1 else primary
+    except ValueError as e:
+        raise RuntimeError("TOKEN_ENCRYPTION_KEY must be valid urlsafe base64 Fernet keys") from e
 
 
-fernet = _build_fernet()
+# 延迟构建，避免 import 阶段因未配置密钥直接崩溃；真正加解密时才强校验
+_fernet = None
+
+
+def _get_fernet():
+    global _fernet
+    if _fernet is None:
+        _fernet = _build_fernet()
+    return _fernet
 
 
 def encrypt_secret(value: Optional[str]) -> Optional[str]:
     if not value:
         return value
+    fernet = _get_fernet()
     if not fernet:
         raise RuntimeError("Encryption unavailable")
     if value.startswith("enc:"):
@@ -45,6 +69,7 @@ def encrypt_secret(value: Optional[str]) -> Optional[str]:
 def decrypt_secret(value: Optional[str]) -> Optional[str]:
     if not value:
         return value
+    fernet = _get_fernet()
     if not fernet:
         raise RuntimeError("Decryption unavailable")
     if not value.startswith("enc:"):

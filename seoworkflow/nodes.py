@@ -355,7 +355,7 @@ async def n9c_auto_generate_images(state: BlogState, runtime) -> BlogState:
     import os
 
     backend_url = os.getenv("BACKEND_URL", "http://localhost:8001")
-    api_key = os.getenv("BACKEND_API_KEY") or os.getenv("OPENROUTER_API_KEY")
+    api_key = os.getenv("INTERNAL_SERVICE_TOKEN")
 
     if not api_key:
         print("[ERROR] No API Key found for image generation")

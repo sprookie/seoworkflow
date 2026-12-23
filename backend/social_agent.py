@@ -27,11 +27,11 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 import tempfile
 import threading
 import uuid
-import zipfile
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -1140,10 +1140,13 @@ def list_campaigns(
     }
 
 
-# ─────────────────────────── Skills 管理 API ─────────────────────────────────
+# ─────────────────────────── Skills 查询 API ─────────────────────────────────
+
+_SAFE_SKILL_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
 
 @router.get("/skills", summary="列出可用的 Skills（Agent 可按需加载的技能规范）")
-def list_skills() -> Dict[str, Any]:
+def list_skills(current_user: User = Depends(get_current_user)) -> Dict[str, Any]:
     """
     扫描 skills/ 目录，列出所有遵循 Agent Skills 规范的 SKILL.md 包。
 
@@ -1178,10 +1181,16 @@ def list_skills() -> Dict[str, Any]:
 
 
 @router.get("/skills/{skill_name}", summary="查看指定 SKILL.md 的完整内容")
-def get_skill_detail(skill_name: str) -> Dict[str, Any]:
-    """返回指定 skill 的 SKILL.md 全文（frontmatter + 执行规范正文）。"""
-    skill_md = PROJECT_ROOT / "skills" / skill_name / "SKILL.md"
-    if not skill_md.exists():
+def get_skill_detail(
+    skill_name: str,
+    current_user: User = Depends(get_current_user),
+) -> Dict[str, Any]:
+    """返回内置只读 skill 的 SKILL.md 全文。仅允许安全目录名，禁止路径穿越。"""
+    if not _SAFE_SKILL_NAME_RE.fullmatch(skill_name):
+        raise HTTPException(status_code=400, detail="Invalid skill name")
+    skills_root = (PROJECT_ROOT / "skills").resolve()
+    skill_md = (skills_root / skill_name / "SKILL.md").resolve()
+    if skills_root not in skill_md.parents or not skill_md.is_file():
         raise HTTPException(status_code=404, detail=f"Skill '{skill_name}' 不存在")
 
     content = skill_md.read_text(encoding="utf-8")
@@ -1194,62 +1203,7 @@ def get_skill_detail(skill_name: str) -> Dict[str, Any]:
     }
 
 
-@router.post("/skills/upload", summary="上传新的 Skill 包（zip 内含 SKILL.md）")
-async def upload_skill(
-    skill_zip: UploadFile = File(...),
-    current_user: User = Depends(get_current_user),
-) -> Dict[str, Any]:
-    """
-    上传一个 zip 文件来注册新的 Skill 规范。
-
-    zip 包内必须包含 SKILL.md（遵循 Agent Skills 规范，有 YAML frontmatter）。
-    上传后 skill 即刻可用（下一次 build_deep_agent() 会自动扫描到）。
-
-    zip 包结构示例：
-        my_skill.zip
-        ├── SKILL.md         ← 必须
-        └── template.md      ← 可选（SKILL.md 中可引用）
-    """
-    zip_bytes = await skill_zip.read()
-    tmp_zip = Path(tempfile.mktemp(suffix=".zip"))
-    tmp_zip.write_bytes(zip_bytes)
-
-    try:
-        with zipfile.ZipFile(tmp_zip, "r") as zf:
-            names = zf.namelist()
-            skill_md_names = [n for n in names if n.endswith("SKILL.md")]
-            if not skill_md_names:
-                raise HTTPException(status_code=400, detail="zip 包中未找到 SKILL.md 文件")
-
-            # 读取 SKILL.md 中的 name frontmatter 确定目录名
-            skill_md_content = zf.read(skill_md_names[0]).decode("utf-8")
-            frontmatter = _parse_frontmatter(skill_md_content)
-            skill_name = frontmatter.get("name") or Path(skill_zip.filename or "custom").stem
-
-            # 解压到 skills/<skill_name>/
-            dest = PROJECT_ROOT / "skills" / skill_name
-            dest.mkdir(parents=True, exist_ok=True)
-            for name in names:
-                if name.startswith("/") or ".." in name:
-                    continue
-                # 去掉上层目录，直接提取到 dest
-                rel = Path(name).name
-                if not rel:
-                    continue
-                zf.extract(name, str(dest))
-
-            # 确保 SKILL.md 在正确位置
-            (dest / "SKILL.md").write_text(skill_md_content, encoding="utf-8")
-
-        return {
-            "status": "success",
-            "skill_name": skill_name,
-            "description": frontmatter.get("description", ""),
-            "path": f"skills/{skill_name}/SKILL.md",
-            "message": f"Skill '{skill_name}' 已成功安装，下次调用 /campaigns/upload 时 Agent 可自动使用。",
-        }
-    finally:
-        tmp_zip.unlink(missing_ok=True)
+# Skills 为镜像内只读、版本化资源；不提供在线 zip 上传，防止全局提示词注入与路径穿越。
 
 
 # ─────────────────────────── 内部工具函数 ─────────────────────────────────────

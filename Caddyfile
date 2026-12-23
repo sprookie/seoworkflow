@@ -5,6 +5,7 @@
 snapop.ai {
   encode gzip
 
+  # 社媒 / Agent 网关（保留 /api/social 前缀）
   handle /api/social/* {
     reverse_proxy backend:8001
   }
@@ -13,9 +14,7 @@ snapop.ai {
     reverse_proxy backend:8001
   }
 
-  handle_path /api/langgraph/* {
-    reverse_proxy langgraph:8123
-  }
+  # 禁止将 LangGraph Server 直接暴露公网，Agent 请求一律走 FastAPI 鉴权网关
 
   handle {
     reverse_proxy frontend:80
