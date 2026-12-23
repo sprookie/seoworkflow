@@ -21,9 +21,7 @@ def _month_bounds(now: datetime) -> Tuple[datetime, datetime, datetime, datetime
 
 
 def _build_local_planning_data(db: Session, user_id: int) -> Dict[str, Any]:
-    campaigns = db.query(SocialCampaign).filter(SocialCampaign.user_id == user_id).all()
-    campaign_ids = [campaign.id for campaign in campaigns]
-    posts = db.query(ScheduledPost).filter(ScheduledPost.campaign_id.in_(campaign_ids)).all() if campaign_ids else []
+    posts = db.query(ScheduledPost).filter(ScheduledPost.user_id == user_id).all()
 
     month_start, month_end, _, _ = _month_bounds(datetime.utcnow())
     month_posts = [post for post in posts if post.scheduled_at and month_start <= post.scheduled_at < month_end]

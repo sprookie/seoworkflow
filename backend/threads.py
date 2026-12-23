@@ -9,27 +9,26 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from backend.auth import get_current_user
-from backend.db.models import Organization, Thread, User
+from backend.db.models import Thread, User
 from backend.db.session import get_db
-from backend.org import get_current_org
 
 router = APIRouter()
 
 
 class ThreadCreate(BaseModel):
     thread_id: str
-    product_name: str
-    app_type: Optional[str] = "seo_blog"
-    model_provider: Optional[str] = "deepseek"
+    product_name: Optional[str] = ""
+    app_type: Optional[str] = "agent_chat"
+    model_provider: Optional[str] = "openrouter"
 
 
 class ThreadResponse(BaseModel):
     id: int
     thread_id: str
-    product_name: str
-    app_type: str
-    model_provider: str
-    status: str
+    product_name: Optional[str] = None
+    app_type: Optional[str] = "agent_chat"
+    model_provider: Optional[str] = "openrouter"
+    status: Optional[str] = "active"
     created_at: datetime
 
 
@@ -46,7 +45,7 @@ def _cache_headers(etag: str) -> dict:
     return {
         "ETag": etag,
         "Cache-Control": "private, max-age=0, must-revalidate",
-        "Vary": "Authorization, X-Org-ID",
+        "Vary": "Authorization",
     }
 
 
@@ -55,23 +54,18 @@ def get_user_threads(
     request: Request,
     response: Response,
     current_user: User = Depends(get_current_user),
-    current_org: Organization = Depends(get_current_org),
     db: Session = Depends(get_db),
 ):
-    q = db.query(Thread).filter(
-        (Thread.organization_id == current_org.id) | ((Thread.organization_id == None) & (Thread.user_id == current_user.id))
-    )
+    q = db.query(Thread).filter(Thread.user_id == current_user.id)
 
-    stats = q.with_entities(
+    count_val, max_created, max_state_updated = q.with_entities(
         func.count(Thread.id),
         func.max(Thread.created_at),
         func.max(Thread.last_state_updated_at),
     ).one()
-    count_val, max_created, max_state_updated = stats
     etag_seed = json.dumps(
         {
             "scope": "threads",
-            "org_id": current_org.id,
             "user_id": current_user.id,
             "count": int(count_val or 0),
             "max_created_at": (max_created.isoformat() if max_created else None),
@@ -95,28 +89,27 @@ def get_user_threads(
 def create_user_thread(
     thread_in: ThreadCreate,
     current_user: User = Depends(get_current_user),
-    current_org: Organization = Depends(get_current_org),
     db: Session = Depends(get_db),
 ):
     active_count = (
         db.query(Thread)
-        .filter(Thread.organization_id == current_org.id, Thread.status == "active")
+        .filter(Thread.user_id == current_user.id, Thread.status == "active")
         .count()
     )
+    if active_count >= 50:
+        raise HTTPException(status_code=400, detail="Maximum 50 active threads allowed per user")
 
-    if active_count == 0:
-        active_count = db.query(Thread).filter(Thread.user_id == current_user.id, Thread.status == "active").count()
-
-    if active_count >= 5:
-        raise HTTPException(status_code=400, detail="Maximum 5 active threads allowed per workspace")
+    # thread_id 全局唯一索引：若已被他人占用同样拒绝，防止会话劫持
+    existing = db.query(Thread).filter(Thread.thread_id == thread_in.thread_id).first()
+    if existing:
+        raise HTTPException(status_code=409, detail="Thread ID already exists")
 
     db_thread = Thread(
         thread_id=thread_in.thread_id,
         user_id=current_user.id,
-        organization_id=current_org.id,
-        product_name=thread_in.product_name,
-        app_type=thread_in.app_type,
-        model_provider=thread_in.model_provider,
+        product_name=thread_in.product_name or "",
+        app_type=thread_in.app_type or "agent_chat",
+        model_provider=thread_in.model_provider or "openrouter",
         status="active",
     )
     db.add(db_thread)
@@ -129,24 +122,16 @@ def create_user_thread(
 def delete_thread(
     thread_id: str,
     current_user: User = Depends(get_current_user),
-    current_org: Organization = Depends(get_current_org),
     db: Session = Depends(get_db),
 ):
-    db_thread = db.query(Thread).filter(Thread.thread_id == thread_id).first()
-
+    db_thread = (
+        db.query(Thread)
+        .filter(Thread.thread_id == thread_id, Thread.user_id == current_user.id)
+        .first()
+    )
     if not db_thread:
         raise HTTPException(status_code=404, detail="Thread not found")
-
-    is_owner = False
-    if db_thread.organization_id == current_org.id:
-        is_owner = True
-    elif db_thread.organization_id is None and db_thread.user_id == current_user.id:
-        is_owner = True
-
-    if not is_owner:
-        raise HTTPException(status_code=403, detail="Not authorized to delete this thread")
 
     db.delete(db_thread)
     db.commit()
     return {"status": "deleted"}
-

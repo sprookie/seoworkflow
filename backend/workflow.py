@@ -14,9 +14,8 @@ from sqlalchemy.orm import Session
 
 from backend.auth import get_current_user, get_current_user_from_cookie_or_header
 from backend.config import AWS_REGION, LANGGRAPH_API_KEY, LANGGRAPH_URL, REDIS_URL, S3_BUCKET, S3_PRESIGN_EXPIRES_SECONDS
-from backend.db.models import BrandProfile, Image, Organization, SocialConnection, Thread, User
+from backend.db.models import BrandProfile, Image, SocialConnection, Thread, User
 from backend.db.session import SessionLocal, get_db
-from backend.org import get_current_org, resolve_current_org_for_user
 try:
     from backend.social import get_social_token
 except Exception:
@@ -340,7 +339,6 @@ async def get_assistant_id_by_graph(graph_id: str) -> str:
 async def start_workflow(
     req: WorkflowStartRequest,
     current_user: User = Depends(get_current_user),
-    current_org: Organization = Depends(get_current_org),
     db: Session = Depends(get_db),
 ):
     if not lg_client:
@@ -349,12 +347,7 @@ async def start_workflow(
     if not db_thread:
         raise HTTPException(status_code=404, detail="Thread not found")
 
-    is_owner = False
-    if db_thread.organization_id == current_org.id:
-        is_owner = True
-    elif db_thread.organization_id is None and db_thread.user_id == current_user.id:
-        is_owner = True
-    if not is_owner:
+    if db_thread.user_id != current_user.id:
         raise HTTPException(status_code=403, detail="Not authorized")
 
     db_thread.status = "running"
@@ -383,7 +376,6 @@ async def start_workflow(
         "auto_mode": req.auto_mode,
         "image_model_name": req.image_model_name,
         "user_id": current_user.id,
-        "organization_id": current_org.id,
     }
 
     assistant_id = await get_assistant_id_by_graph("seo_workflow")
@@ -467,7 +459,7 @@ def _derive_status(db_status: str, run_status: Optional[str], interrupt_value) -
     return db_status
 
 
-async def _compute_workflow_state_snapshot(thread_id: str, current_user: User, current_org: Organization, db: Session) -> dict:
+async def _compute_workflow_state_snapshot(thread_id: str, current_user: User, db: Session) -> dict:
     try:
         if not lg_client:
             return {"values": {}, "next": [], "interrupt": None, "status": "not_found"}
@@ -475,12 +467,7 @@ async def _compute_workflow_state_snapshot(thread_id: str, current_user: User, c
         if not db_thread:
             return {"values": {}, "next": [], "interrupt": None, "status": "not_found"}
 
-        is_owner = False
-        if db_thread.organization_id == current_org.id:
-            is_owner = True
-        elif db_thread.organization_id is None and db_thread.user_id == current_user.id:
-            is_owner = True
-        if not is_owner:
+        if db_thread.user_id != current_user.id:
             raise HTTPException(status_code=403, detail="Not authorized")
 
         loop = asyncio.get_event_loop()
@@ -633,28 +620,21 @@ async def _compute_workflow_state_snapshot(thread_id: str, current_user: User, c
 async def get_workflow_state(
     thread_id: str,
     current_user: User = Depends(get_current_user),
-    current_org: Organization = Depends(get_current_org),
     db: Session = Depends(get_db),
 ):
-    return await _compute_workflow_state_snapshot(thread_id=thread_id, current_user=current_user, current_org=current_org, db=db)
+    return await _compute_workflow_state_snapshot(thread_id=thread_id, current_user=current_user, db=db)
 
 
 @router.get("/workflow/publish/status/{thread_id}")
 async def get_publish_status(
     thread_id: str,
     current_user: User = Depends(get_current_user),
-    current_org: Organization = Depends(get_current_org),
     db: Session = Depends(get_db),
 ):
     db_thread = db.query(Thread).filter(Thread.thread_id == thread_id).first()
     if not db_thread:
         raise HTTPException(status_code=404, detail="Thread not found")
-    is_owner = False
-    if db_thread.organization_id == current_org.id:
-        is_owner = True
-    elif db_thread.organization_id is None and db_thread.user_id == current_user.id:
-        is_owner = True
-    if not is_owner:
+    if db_thread.user_id != current_user.id:
         raise HTTPException(status_code=403, detail="Not authorized")
     status = await _publish_status_for_thread(thread_id)
     return {"thread_id": thread_id, "publish": status}
@@ -664,12 +644,10 @@ async def get_publish_status(
 async def stream_workflow_state(
     thread_id: str,
     request: Request,
-    org_id: Optional[str] = None,
     authorization: Optional[str] = Header(None),
     db: Session = Depends(get_db),
 ):
     current_user = await get_current_user_from_cookie_or_header(request=request, authorization=authorization, db=db)
-    current_org = resolve_current_org_for_user(db, current_user, org_id)
 
     async def event_gen():
         last_digest = None
@@ -678,7 +656,7 @@ async def stream_workflow_state(
         while True:
             if await request.is_disconnected():
                 break
-            snapshot = await _compute_workflow_state_snapshot(thread_id=thread_id, current_user=current_user, current_org=current_org, db=db)
+            snapshot = await _compute_workflow_state_snapshot(thread_id=thread_id, current_user=current_user, db=db)
             stable_payload = {"type": "state", "thread_id": thread_id, "data": snapshot}
             digest = hashlib.sha1(json.dumps(stable_payload, sort_keys=True).encode("utf-8")).hexdigest()
             payload = {"type": "state", "thread_id": thread_id, "ts": datetime.utcnow().isoformat(), "data": snapshot}
@@ -705,7 +683,6 @@ async def stream_workflow_state(
 async def resume_workflow(
     req: WorkflowResumeRequest,
     current_user: User = Depends(get_current_user),
-    current_org: Organization = Depends(get_current_org),
     db: Session = Depends(get_db),
 ):
     if not lg_client:
@@ -714,12 +691,7 @@ async def resume_workflow(
     if not db_thread:
         raise HTTPException(status_code=404, detail="Thread not found")
 
-    is_owner = False
-    if db_thread.organization_id == current_org.id:
-        is_owner = True
-    elif db_thread.organization_id is None and db_thread.user_id == current_user.id:
-        is_owner = True
-    if not is_owner:
+    if db_thread.user_id != current_user.id:
         raise HTTPException(status_code=403, detail="Not authorized")
 
     assistant_id = await get_assistant_id_by_graph("seo_workflow")
@@ -857,7 +829,6 @@ async def _execute_publish(db: Session, user: User, publish_info: dict, thread_i
 async def stop_workflow(
     req: WorkflowStopRequest,
     current_user: User = Depends(get_current_user),
-    current_org: Organization = Depends(get_current_org),
     db: Session = Depends(get_db),
 ):
     if not lg_client:
@@ -866,12 +837,7 @@ async def stop_workflow(
     if not db_thread:
         raise HTTPException(status_code=404, detail="Thread not found")
 
-    is_owner = False
-    if db_thread.organization_id == current_org.id:
-        is_owner = True
-    elif db_thread.organization_id is None and db_thread.user_id == current_user.id:
-        is_owner = True
-    if not is_owner:
+    if db_thread.user_id != current_user.id:
         raise HTTPException(status_code=403, detail="Not authorized")
 
     try:

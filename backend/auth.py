@@ -14,7 +14,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from backend.config import ACCESS_TOKEN_EXPIRE_MINUTES, ALGORITHM, REFRESH_TOKEN_EXPIRE_DAYS, SECRET_KEY
-from backend.db.models import Organization, OrganizationMember, RefreshSession, User
+from backend.db.models import RefreshSession, User
 from backend.db.session import get_db
 
 router = APIRouter()
@@ -173,17 +173,7 @@ def register(user: UserCreate, request: Request, db: Session = Depends(get_db)):
     db.add(db_user)
     db.commit()
     db.refresh(db_user)
-
-    org = Organization(name=f"{user.username}'s Workspace")
-    db.add(org)
-    db.commit()
-    db.refresh(org)
-
-    membership = OrganizationMember(user_id=db_user.id, organization_id=org.id, role="owner")
-    db.add(membership)
-    db.commit()
-
-    return {"username": db_user.username, "org_id": org.id}
+    return {"username": db_user.username, "id": db_user.id}
 
 @router.post("/token", response_model=Token)
 async def login_for_access_token(

@@ -24,7 +24,6 @@ class BlogState(TypedDict, total=False):
     task_id: str
     client_id: Optional[str]
     user_id: Optional[int]
-    organization_id: Optional[int]
     main_keyword: Optional[str]
     country: Optional[str]
     language: Optional[str]

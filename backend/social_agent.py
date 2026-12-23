@@ -45,11 +45,9 @@ from sqlalchemy.orm import Session
 
 from backend.auth import get_current_user
 from backend.config import REDIS_URL
-from backend.db.models import Organization, ScheduledPost, SocialCampaign, User
+from backend.db.models import ScheduledPost, SocialCampaign, User
 from backend.db.session import SessionLocal, get_db
-from backend.org import get_current_org
 from backend.tools import (
-    generate_text_with_llm,
     get_campaign_posts,
     parse_documents,
     save_posts_to_db,
@@ -100,28 +98,8 @@ def _resolve_meco_archive_path() -> Path:
     return PROJECT_ROOT / "meco材料.zip"
 
 
-def _tenant_scope_parts(user_id: int, organization_id: Optional[int]) -> List[str]:
-    parts: List[str] = []
-    if organization_id is not None:
-        parts.append(f"org_{organization_id}")
-    parts.append(f"user_{user_id}")
-    return parts
-
-
-def _tenant_assets_root(user_id: int, organization_id: Optional[int]) -> Path:
-    return SOCIAL_AGENT_SHARED_ROOT.joinpath(*_tenant_scope_parts(user_id=user_id, organization_id=organization_id))
-
-
-def _tenant_current_material_dir(user_id: int, organization_id: Optional[int]) -> Path:
-    return _tenant_assets_root(user_id=user_id, organization_id=organization_id) / "current"
-
-
-def _tenant_workspace_root(user_id: int, organization_id: Optional[int]) -> Path:
-    return SOCIAL_AGENT_WORKSPACE_ROOT.joinpath(*_tenant_scope_parts(user_id=user_id, organization_id=organization_id))
-
-
-def _tenant_trace_dir(user_id: int, organization_id: Optional[int]) -> Path:
-    return TRACE_ROOT.joinpath(*_tenant_scope_parts(user_id=user_id, organization_id=organization_id))
+def _tenant_trace_dir(user_id: int) -> Path:
+    return TRACE_ROOT / f"user_{int(user_id)}"
 
 
 def _archive_suffix(filename: str) -> str:
@@ -129,43 +107,32 @@ def _archive_suffix(filename: str) -> str:
     if lowered.endswith(".tar.gz"):
         return ".tar.gz"
     suffix = Path(filename or "upload").suffix
-    return suffix or ".zip"
+    if suffix.lower() not in {".zip", ".gz", ".tgz", ".bz2"}:
+        suffix = ".zip"
+    return suffix
 
 
-async def _prepare_user_workspace_material(
+async def _prepare_user_material(
     *,
     user_id: int,
-    organization_id: Optional[int],
     source_filename: str,
     source_bytes: Optional[bytes] = None,
     source_path: Optional[Path] = None,
-) -> Tuple[Path, Path, Path]:
-    current_material_dir = _tenant_current_material_dir(user_id=user_id, organization_id=organization_id)
-    workspace_root = _tenant_workspace_root(user_id=user_id, organization_id=organization_id)
-    trace_dir = _tenant_trace_dir(user_id=user_id, organization_id=organization_id)
+) -> Path:
+    """每次上传写入用户独立的唯一素材目录，绝不 rmtree 共享工作区，避免并发互删。"""
     archive_suffix = _archive_suffix(source_filename)
-    shared_material_path = current_material_dir / f"upload{archive_suffix}"
-    workspace_material_dir = workspace_root / "current"
-    workspace_material_path = workspace_material_dir / f"upload{archive_suffix}"
+    unique_dir = SOCIAL_AGENT_SHARED_ROOT / f"user_{int(user_id)}" / "uploads" / uuid.uuid4().hex
+    archive_path = unique_dir / f"upload{archive_suffix}"
 
     def _do_prepare() -> None:
-        shutil.rmtree(current_material_dir, ignore_errors=True)
-        shutil.rmtree(workspace_root, ignore_errors=True)
-        shutil.rmtree(trace_dir, ignore_errors=True)
-
-        current_material_dir.mkdir(parents=True, exist_ok=True)
-        workspace_material_dir.mkdir(parents=True, exist_ok=True)
-        trace_dir.mkdir(parents=True, exist_ok=True)
-
+        unique_dir.mkdir(parents=True, exist_ok=True)
         if source_path is not None:
-            shutil.copy2(source_path, shared_material_path)
+            shutil.copy2(source_path, archive_path)
         else:
-            shared_material_path.write_bytes(source_bytes or b"")
-
-        shutil.copy2(shared_material_path, workspace_material_path)
+            archive_path.write_bytes(source_bytes or b"")
 
     await asyncio.to_thread(_do_prepare)
-    return shared_material_path, workspace_root, workspace_material_path
+    return archive_path
 
 
 def _redis_client() -> Optional[Any]:
@@ -192,33 +159,6 @@ def _social_agent_queue() -> Optional[Any]:
 def _append_campaign_log(db: Session, campaign: SocialCampaign, msg: str) -> None:
     ts = datetime.utcnow().strftime("%H:%M:%S")
     campaign.agent_log = (campaign.agent_log or "") + f"\n[{ts}] {msg}"
-    db.commit()
-
-
-async def _stop_active_campaigns_for_scope(
-    *,
-    db: Session,
-    user_id: int,
-    organization_id: Optional[int],
-) -> None:
-    query = db.query(SocialCampaign).filter(
-        SocialCampaign.user_id == user_id,
-        SocialCampaign.status.in_(["pending", "running"]),
-    )
-    if organization_id is None:
-        query = query.filter(SocialCampaign.organization_id.is_(None))
-    else:
-        query = query.filter(SocialCampaign.organization_id == organization_id)
-
-    active_campaigns = query.all()
-    if not active_campaigns:
-        return
-
-    for campaign in active_campaigns:
-        await asyncio.to_thread(_cancel_campaign_job_sync, campaign.id)
-        ts = datetime.utcnow().strftime("%H:%M:%S")
-        campaign.status = "stopped"
-        campaign.agent_log = (campaign.agent_log or "") + f"\n[{ts}] 因新素材上传替换当前工作空间，任务已自动终止"
     db.commit()
 
 
@@ -410,14 +350,14 @@ async def _enqueue_campaign_agent_job(
     return job_id
 
 
-def _trace_file_path(campaign_id: int, user_id: int, organization_id: Optional[int]) -> Path:
-    trace_dir = _tenant_trace_dir(user_id=user_id, organization_id=organization_id)
+def _trace_file_path(campaign_id: int, user_id: int) -> Path:
+    trace_dir = _tenant_trace_dir(user_id)
     trace_dir.mkdir(parents=True, exist_ok=True)
     return trace_dir / f"campaign_{campaign_id}.jsonl"
 
 
-def _reset_trace_file(campaign_id: int, user_id: int, organization_id: Optional[int]) -> Path:
-    trace_path = _trace_file_path(campaign_id=campaign_id, user_id=user_id, organization_id=organization_id)
+def _reset_trace_file(campaign_id: int, user_id: int) -> Path:
+    trace_path = _trace_file_path(campaign_id=campaign_id, user_id=user_id)
     trace_path.unlink(missing_ok=True)
     return trace_path
 
@@ -544,8 +484,8 @@ class AgentTraceCallbackHandler(BaseCallbackHandler):
         )
 
 
-def _load_trace_events(campaign_id: int, user_id: int, organization_id: Optional[int], limit: int = 500) -> List[Dict[str, Any]]:
-    trace_path = _trace_file_path(campaign_id=campaign_id, user_id=user_id, organization_id=organization_id)
+def _load_trace_events(campaign_id: int, user_id: int, limit: int = 500) -> List[Dict[str, Any]]:
+    trace_path = _trace_file_path(campaign_id=campaign_id, user_id=user_id)
     if not trace_path.exists():
         return []
     lines = trace_path.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -582,7 +522,6 @@ def _build_trace_summary(events: List[Dict[str, Any]]) -> Dict[str, Any]:
 def _required_skill_tools() -> List[str]:
     return [
         "parse_documents",
-        "generate_text_with_llm",
         "save_posts_to_db",
         "get_campaign_posts",
     ]
@@ -602,10 +541,9 @@ def _missing_required_tools(events: List[Dict[str, Any]]) -> List[str]:
 # Skills 的 allowed-tools frontmatter 只是文档性描述，Agent 会自主决定调用哪些工具。
 
 BASE_TOOLS = [
-    parse_documents,         # pandoc 批量解析文档
-    generate_text_with_llm,  # 调用 LLM 生成文本（品牌提取、帖子写作等）
-    save_posts_to_db,        # 将帖子存入数据库排期队列
-    get_campaign_posts,      # 查询 campaign 已生成的帖子
+    parse_documents,         # pandoc / 内置解析器批量解析文档
+    save_posts_to_db,        # 将帖子存入当前用户数据库排期队列（按 runtime user_id 隔离）
+    get_campaign_posts,      # 查询当前用户 campaign 已生成的帖子
 ]
 
 
@@ -743,11 +681,7 @@ async def _run_campaign_agent(
     if not campaign:
         db.close()
         return
-    trace_path = _reset_trace_file(
-        campaign_id=campaign_id,
-        user_id=campaign.user_id,
-        organization_id=campaign.organization_id,
-    )
+    trace_path = _reset_trace_file(campaign_id=campaign_id, user_id=campaign.user_id)
     callback = AgentTraceCallbackHandler(campaign_id=campaign_id, trace_path=trace_path)
 
     def _log(msg: str) -> None:
@@ -778,7 +712,7 @@ async def _run_campaign_agent(
             },
         )
 
-        workspace_root = _tenant_workspace_root(user_id=campaign.user_id, organization_id=campaign.organization_id)
+        workspace_root = SOCIAL_AGENT_WORKSPACE_ROOT / f"user_{campaign.user_id}" / f"campaign_{campaign_id}"
         workspace_root.mkdir(parents=True, exist_ok=True)
         agent = build_deep_agent(workspace_root=workspace_root, thread_id=f"campaign-{campaign_id}")
 
@@ -820,7 +754,6 @@ async def _run_campaign_agent(
         trace_events = _load_trace_events(
             campaign_id=campaign_id,
             user_id=campaign.user_id,
-            organization_id=campaign.organization_id,
             limit=1000,
         )
         missing_tools = _missing_required_tools(trace_events)
@@ -845,7 +778,7 @@ async def _run_campaign_agent(
             callback.log_event("campaign_stopped", {"reason": "stopped_after_remediation"})
             return
 
-        latest_posts = db.query(ScheduledPost).filter(ScheduledPost.campaign_id == campaign_id).all()
+        latest_posts = db.query(ScheduledPost).filter(ScheduledPost.campaign_id == campaign_id, ScheduledPost.user_id == campaign.user_id).all()
         _log(f"落库帖子数: {len(latest_posts)}")
         callback.log_event(
             "campaign_done",
@@ -887,35 +820,21 @@ async def upload_and_create_campaign(
     start_date: Optional[str] = None,
     file: UploadFile = File(...),
     current_user: User = Depends(get_current_user),
-    current_org: Organization = Depends(get_current_org),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
-    """
-    上传素材压缩包（.zip / .tar.gz），创建 Campaign 并在后台启动 Deep Agent。
-
-    Agent 会自动发现并加载 skills/social_media_campaign/SKILL.md，
-    按其中的规范自主调用工具完成全链路工作：
-      解压 → 解析文档 → 提取品牌信息 → 生成 7 条帖子 → 保存到数据库排期队列
-    """
-    await _stop_active_campaigns_for_scope(
-        db=db,
+    """上传素材压缩包（.zip / .tar.gz），创建当前用户的 Campaign 并启动 Agent。"""
+    archive_path = await _prepare_user_material(
         user_id=current_user.id,
-        organization_id=current_org.id if current_org else None,
-    )
-    shared_material_path, _workspace_root, workspace_material_path = await _prepare_user_workspace_material(
-        user_id=current_user.id,
-        organization_id=current_org.id if current_org else None,
         source_filename=file.filename or "upload.zip",
         source_bytes=await file.read(),
     )
 
     campaign = SocialCampaign(
         user_id=current_user.id,
-        organization_id=current_org.id if current_org else None,
         name=name,
         status="pending",
         target_platforms=target_platforms,
-        material_dir=str(shared_material_path),
+        material_dir=str(archive_path),
     )
     db.add(campaign)
     db.commit()
@@ -923,7 +842,7 @@ async def upload_and_create_campaign(
 
     job_id = await _enqueue_campaign_agent_job(
         campaign_id=campaign.id,
-        archive_path=str(workspace_material_path),
+        archive_path=str(archive_path),
         target_platforms=target_platforms,
         start_date=start_date,
     )
@@ -942,13 +861,9 @@ async def create_meco_demo_campaign(
     name: str = "MECO Demo Campaign",
     start_date: Optional[str] = None,
     current_user: User = Depends(get_current_user),
-    current_org: Organization = Depends(get_current_org),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
-    """
-    使用仓库内置的 meco 材料包快速触发一次完整闭环：
-    解压与解析 → 分析与写作 → 帖子落库排期。
-    """
+    """使用 meco 材料包触发一次社媒闭环测试。"""
     meco_archive_path = _resolve_meco_archive_path()
     if not meco_archive_path.exists():
         raise HTTPException(
@@ -959,25 +874,18 @@ async def create_meco_demo_campaign(
             ),
         )
 
-    await _stop_active_campaigns_for_scope(
-        db=db,
+    archive_path = await _prepare_user_material(
         user_id=current_user.id,
-        organization_id=current_org.id if current_org else None,
-    )
-    shared_material_path, _workspace_root, workspace_material_path = await _prepare_user_workspace_material(
-        user_id=current_user.id,
-        organization_id=current_org.id if current_org else None,
         source_filename=meco_archive_path.name,
         source_path=meco_archive_path,
     )
 
     campaign = SocialCampaign(
         user_id=current_user.id,
-        organization_id=current_org.id if current_org else None,
         name=name,
         status="pending",
         target_platforms=target_platforms,
-        material_dir=str(shared_material_path),
+        material_dir=str(archive_path),
     )
     db.add(campaign)
     db.commit()
@@ -985,7 +893,7 @@ async def create_meco_demo_campaign(
 
     job_id = await _enqueue_campaign_agent_job(
         campaign_id=campaign.id,
-        archive_path=str(workspace_material_path),
+        archive_path=str(archive_path),
         target_platforms=target_platforms,
         start_date=start_date,
     )
@@ -1046,7 +954,6 @@ def get_campaign(
     trace_events = _load_trace_events(
         campaign_id=campaign.id,
         user_id=campaign.user_id,
-        organization_id=campaign.organization_id,
         limit=300,
     )
     trace_summary = _build_trace_summary(trace_events)
@@ -1095,19 +1002,11 @@ def get_campaign_trace(
     events = _load_trace_events(
         campaign_id=campaign.id,
         user_id=campaign.user_id,
-        organization_id=campaign.organization_id,
         limit=safe_limit,
     )
     return {
         "campaign_id": campaign.id,
         "status": campaign.status,
-        "trace_path": str(
-            _trace_file_path(
-                campaign_id=campaign.id,
-                user_id=campaign.user_id,
-                organization_id=campaign.organization_id,
-            )
-        ),
         "summary": _build_trace_summary(events),
         "events": events,
     }
@@ -1231,25 +1130,27 @@ class PostUpdateRequest(BaseModel):
     content: str
     scheduled_at: str
 
-@router.get("/posts", summary="查询所有的帖子(用于日历视图)")
+@router.get("/posts", summary="查询当前用户所有帖子(用于日历视图)")
 def list_all_posts(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
-    campaigns = db.query(SocialCampaign).filter(SocialCampaign.user_id == current_user.id).all()
-    campaign_ids = [c.id for c in campaigns]
-    
-    if not campaign_ids:
-        return {"posts": []}
-        
-    posts = db.query(ScheduledPost).filter(ScheduledPost.campaign_id.in_(campaign_ids)).all()
-    
+    posts = (
+        db.query(ScheduledPost)
+        .filter(ScheduledPost.user_id == current_user.id)
+        .order_by(ScheduledPost.scheduled_at.asc())
+        .all()
+    )
+    campaign_names = {
+        c.id: c.name
+        for c in db.query(SocialCampaign).filter(SocialCampaign.user_id == current_user.id).all()
+    }
     return {
         "posts": [
             {
                 "id": p.id,
                 "campaign_id": p.campaign_id,
-                "campaign_name": next((c.name for c in campaigns if c.id == p.campaign_id), "Unknown"),
+                "campaign_name": campaign_names.get(p.campaign_id, "独立帖子"),
                 "title": p.title,
                 "post_type": p.post_type,
                 "platform": p.platform,
@@ -1268,14 +1169,14 @@ def update_post(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
-    post = db.query(ScheduledPost).filter(ScheduledPost.id == post_id).first()
+    post = (
+        db.query(ScheduledPost)
+        .filter(ScheduledPost.id == post_id, ScheduledPost.user_id == current_user.id)
+        .first()
+    )
     if not post:
         raise HTTPException(status_code=404, detail="帖子不存在")
-        
-    campaign = db.query(SocialCampaign).filter(SocialCampaign.id == post.campaign_id, SocialCampaign.user_id == current_user.id).first()
-    if not campaign:
-        raise HTTPException(status_code=403, detail="无权修改该帖子")
-        
+
     if req.title is not None:
         post.title = req.title.strip() or post.title
     if req.post_type is not None:
@@ -1304,13 +1205,13 @@ def delete_post(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
-    post = db.query(ScheduledPost).filter(ScheduledPost.id == post_id).first()
+    post = (
+        db.query(ScheduledPost)
+        .filter(ScheduledPost.id == post_id, ScheduledPost.user_id == current_user.id)
+        .first()
+    )
     if not post:
         raise HTTPException(status_code=404, detail="帖子不存在")
-
-    campaign = db.query(SocialCampaign).filter(SocialCampaign.id == post.campaign_id, SocialCampaign.user_id == current_user.id).first()
-    if not campaign:
-        raise HTTPException(status_code=403, detail="无权删除该帖子")
 
     db.delete(post)
     db.commit()

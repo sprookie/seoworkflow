@@ -1,43 +1,20 @@
-import pytest
-from fastapi.testclient import TestClient
-import os
+"""基础接口冒烟测试（环境由 conftest.py 隔离，不在仓库生成 db 文件）。"""
 
-os.environ.setdefault("ALLOW_INSECURE_DEV_SECRET", "1")
-os.environ.setdefault("DATABASE_URL", "sqlite:///./test_seoworkflow.db")
 
-from backend_server import app
-
-client = TestClient(app)
-
-def test_read_root():
+def test_read_root(client):
     response = client.get("/")
     assert response.status_code == 200
-    assert response.json() == {"message": "Image Studio API is running"}
 
-def test_upload_image():
-    # Create a dummy image file
-    with open("test_upload.txt", "w") as f:
-        f.write("dummy content")
-    
-    try:
-        with open("test_upload.txt", "rb") as f:
-            response = client.post("/upload", files={"file": ("test_upload.txt", f, "text/plain")})
-        
-        assert response.status_code == 401
-            
-    finally:
-        if os.path.exists("test_upload.txt"):
-            os.remove("test_upload.txt")
 
-# Mock generate to avoid actual API calls
-def test_generate_endpoint_validation():
-    # Test missing prompt
-    response = client.post("/generate", json={})
+def test_upload_requires_auth(client):
+    response = client.post("/upload", files={"file": ("t.png", b"\x89PNG\r\n", "image/png")})
     assert response.status_code == 401
-    
-    # Test valid request structure (will fail 500 if no API key or logic fails, but 422 means schema is wrong)
-    # We expect 500 because we aren't mocking the inner generate_image and it might fail without key/net
-    # But we just check if it accepts the schema.
-    
-    response = client.post("/generate", json={"prompt": "test"})
+
+
+def test_generate_requires_auth(client):
+    response = client.post("/generate", json={"prompt": "cat"})
     assert response.status_code == 401
+
+
+def test_healthz(client):
+    assert client.get("/healthz").json()["status"] == "healthy"

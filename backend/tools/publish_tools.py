@@ -1,77 +1,91 @@
 """
-发布工具集
-===========
-Agent 用于持久化和发布社媒帖子的工具。
+社媒帖子持久化工具
+所有写库/查询均强制绑定 runtime context 中的 user_id，campaign_id 仅作归属校验后的关联。
 """
 
 import json
+import re
 from datetime import datetime, timedelta
 from typing import List, Optional
-import re
 
+from langchain.tools import ToolRuntime
 from langchain_core.tools import tool
+
+from backend.tools.runtime_identity import runtime_user_id
 
 VALID_POST_TYPES = {"产品", "案例", "公司文化", "公司介绍", "展会", "其他"}
 
 
 @tool
-def save_posts_to_db(posts_json: str, campaign_id: int = 0) -> str:
+def save_posts_to_db(posts_json: str, campaign_id: int = 0, runtime: ToolRuntime = None) -> str:
     """
-    将 Agent 生成的帖子列表保存到数据库排期队列。
-    帖子将以 "queued" 状态入库，由 RQ Worker 在 scheduled_at 时间自动发布。
-    返回 JSON 字符串，包含保存的帖子 ID 列表。
+    将生成的社媒帖子保存到当前用户的数据库排期队列（默认 status=queued）。
+    每条帖子包含 title、post_type（产品/案例/公司文化/公司介绍/展会/其他）、platform、content、scheduled_at。
 
     参数:
-      posts_json:  帖子列表 JSON 字符串。每条帖子格式：
-                   {
-                     "title": "帖子标题",
-                     "post_type": "产品|案例|公司文化|公司介绍|展会|其他",
-                     "platform": "linkedin",
-                     "content": "...",
-                     "scheduled_at": "2026-02-25T10:00:00"
-                   }
-      campaign_id: 关联的 SocialCampaign ID（整数，0 表示独立帖子）
+      posts_json: 帖子列表 JSON 字符串
+      campaign_id: 当前用户名下的 SocialCampaign ID；0 表示不关联 campaign 的独立帖子
     """
+    uid = runtime_user_id(runtime)
     try:
         posts = json.loads(posts_json) if isinstance(posts_json, str) else posts_json
     except json.JSONDecodeError as exc:
         return json.dumps({"error": f"posts_json 格式错误: {exc}"}, ensure_ascii=False)
 
-    if not posts:
-        return json.dumps({"error": "posts 列表为空"}, ensure_ascii=False)
+    if not isinstance(posts, list) or not posts:
+        return json.dumps({"error": "posts 列表为空或不是数组"}, ensure_ascii=False)
 
     try:
-        saved_posts = _persist_posts(posts, campaign_id)
+        saved_posts = _persist_posts(posts, user_id=uid, campaign_id=campaign_id)
         return json.dumps({
             "success": True,
             "saved_count": len(saved_posts),
             "post_ids": [p["id"] for p in saved_posts],
             "posts": saved_posts,
-            "message": f"已成功排期 {len(saved_posts)} 条帖子。",
+            "message": f"已保存 {len(saved_posts)} 条帖子到当前用户排期队列。",
         }, ensure_ascii=False)
+    except ValueError as exc:
+        return json.dumps({"error": str(exc)}, ensure_ascii=False)
     except Exception as exc:
         return json.dumps({"error": f"数据库写入失败: {exc}"}, ensure_ascii=False)
 
 
 @tool
-def get_campaign_posts(campaign_id: int) -> str:
+def get_campaign_posts(campaign_id: int, runtime: ToolRuntime = None) -> str:
     """
-    查询指定 Campaign 下已生成的帖子列表。
-    返回 JSON 字符串，包含帖子 ID、标题、帖子类型、平台、状态和内容摘要。
-    在生成新帖子前应先调用本工具，读取 existing_titles，避免标题冲突。
+    查询当前用户指定 Campaign 下已生成的帖子，避免标题重复。跨用户 Campaign 不可见。
 
     参数:
       campaign_id: SocialCampaign ID
     """
+    uid = runtime_user_id(runtime)
     try:
         from backend.db.session import SessionLocal
-        from backend.db.models import ScheduledPost
+        from backend.db.models import ScheduledPost, SocialCampaign
 
         db = SessionLocal()
-        posts = db.query(ScheduledPost).filter(
-            ScheduledPost.campaign_id == campaign_id
-        ).all()
-        db.close()
+        try:
+            if campaign_id:
+                owned_campaign = (
+                    db.query(SocialCampaign)
+                    .filter(SocialCampaign.id == campaign_id, SocialCampaign.user_id == uid)
+                    .first()
+                )
+                if not owned_campaign:
+                    return json.dumps({"error": "Campaign 不存在或无权访问"}, ensure_ascii=False)
+                posts = (
+                    db.query(ScheduledPost)
+                    .filter(ScheduledPost.campaign_id == campaign_id, ScheduledPost.user_id == uid)
+                    .all()
+                )
+            else:
+                posts = (
+                    db.query(ScheduledPost)
+                    .filter(ScheduledPost.campaign_id.is_(None), ScheduledPost.user_id == uid)
+                    .all()
+                )
+        finally:
+            db.close()
 
         return json.dumps({
             "campaign_id": campaign_id,
@@ -94,33 +108,45 @@ def get_campaign_posts(campaign_id: int) -> str:
         return json.dumps({"error": str(exc)}, ensure_ascii=False)
 
 
-def _persist_posts(posts: list, campaign_id: int) -> list:
-    """将帖子写入数据库，返回已保存的帖子元信息。"""
+def _persist_posts(posts: list, user_id: int, campaign_id: int = 0) -> list:
+    """将帖子写入数据库；校验 campaign 归属当前用户，所有记录强制写 user_id。"""
     from backend.db.session import SessionLocal
-    from backend.db.models import ScheduledPost
+    from backend.db.models import ScheduledPost, SocialCampaign
 
     db = SessionLocal()
     saved_posts = []
     now = datetime.utcnow()
-    schedule_plan = _build_schedule_plan(posts=posts, now=now)
     try:
-        existing_titles = set()
+        effective_campaign_id: Optional[int] = None
         if campaign_id:
-            existing_posts = db.query(ScheduledPost).filter(ScheduledPost.campaign_id == campaign_id).all()
-            existing_titles = {_normalize_title_key(p.title) for p in existing_posts if p.title}
+            owned_campaign = (
+                db.query(SocialCampaign)
+                .filter(SocialCampaign.id == campaign_id, SocialCampaign.user_id == user_id)
+                .first()
+            )
+            if not owned_campaign:
+                raise ValueError(f"Campaign {campaign_id} 不存在或不属于当前用户，拒绝写入")
+            effective_campaign_id = campaign_id
+
+        schedule_plan = _build_schedule_plan(posts=posts, now=now)
+        existing_q = db.query(ScheduledPost).filter(ScheduledPost.user_id == user_id)
+        if effective_campaign_id is not None:
+            existing_q = existing_q.filter(ScheduledPost.campaign_id == effective_campaign_id)
+        existing_titles = {_normalize_title_key(p.title) for p in existing_q.all() if p.title}
 
         for idx, post in enumerate(posts):
-            platform = (post.get("platform") or "unknown").lower()
+            platform = (post.get("platform") or "linkedin").lower()
             title = _make_unique_title(
                 _normalize_title(post.get("title"), post.get("content", "")),
                 existing_titles,
             )
             post_type = _normalize_post_type(post.get("post_type"))
-            content = _normalize_content_for_platform(platform=platform, content=post.get("content", ""))
+            content = (post.get("content") or "").strip()
             scheduled_at = schedule_plan[idx]
 
             record = ScheduledPost(
-                campaign_id=campaign_id or None,
+                user_id=user_id,
+                campaign_id=effective_campaign_id,
                 platform=platform,
                 title=title,
                 post_type=post_type,
@@ -130,14 +156,7 @@ def _persist_posts(posts: list, campaign_id: int) -> list:
             )
             db.add(record)
             db.flush()
-            saved_posts.append(
-                {
-                    "id": record.id,
-                    "title": title,
-                    "post_type": post_type,
-                    "platform": platform,
-                }
-            )
+            saved_posts.append({"id": record.id, "title": title, "post_type": post_type, "platform": platform})
 
         db.commit()
         return saved_posts
@@ -206,11 +225,6 @@ def _normalize_post_type(value: Optional[str]) -> str:
 
 
 def _build_schedule_plan(posts: list, now: datetime) -> List[datetime]:
-    """
-    统一排期策略：
-    1) 若 AI 已给出且整体跨度 >= 20 天，则尽量沿用；
-    2) 否则自动将帖子均匀分布到 30 天窗口内，避免集中在前几天。
-    """
     parsed_times: List[Optional[datetime]] = [_parse_scheduled_at(p.get("scheduled_at")) for p in posts]
     valid_times = [dt for dt in parsed_times if dt and dt > now + timedelta(minutes=5)]
 
@@ -233,10 +247,9 @@ def _build_schedule_plan(posts: list, now: datetime) -> List[datetime]:
 
 
 def _per_platform_span_ok(posts: list, parsed_times: List[Optional[datetime]], now: datetime) -> bool:
-    """检查每个平台的排期跨度是否已经足够（>=20天）。"""
     grouped: dict[str, List[datetime]] = {}
     for idx, post in enumerate(posts):
-        platform = str(post.get("platform") or "unknown").lower()
+        platform = str(post.get("platform") or "linkedin").lower()
         dt = parsed_times[idx]
         if not dt or dt <= now + timedelta(minutes=5):
             return False
@@ -249,21 +262,16 @@ def _per_platform_span_ok(posts: list, parsed_times: List[Optional[datetime]], n
 
 
 def _rebalance_schedule_per_platform(posts: list, now: datetime, valid_times: List[datetime]) -> List[datetime]:
-    """
-    将每个平台的帖子独立地均匀分布在 30 天窗口内。
-    这样不会出现平台 A 挤在前几天、平台 B 挤在后几天的问题。
-    """
     base = (now + timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
     if valid_times:
         earliest = min(valid_times)
         if earliest > now + timedelta(minutes=5):
             base = earliest
 
-    # 稳定的平台顺序（按首次出现）
     platform_order: List[str] = []
     grouped_indices: dict[str, List[int]] = {}
     for idx, post in enumerate(posts):
-        platform = str(post.get("platform") or "unknown").lower()
+        platform = str(post.get("platform") or "linkedin").lower()
         if platform not in grouped_indices:
             platform_order.append(platform)
             grouped_indices[platform] = []
@@ -275,7 +283,6 @@ def _rebalance_schedule_per_platform(posts: list, now: datetime, valid_times: Li
     for p_idx, platform in enumerate(platform_order):
         indices = grouped_indices[platform]
         count = len(indices)
-        # 每个平台用不同小时槽位，避免完全相同时间戳
         platform_base = base.replace(hour=(10 + (p_idx % 4) * 2), minute=0, second=0, microsecond=0)
         if platform_base <= now + timedelta(minutes=5):
             platform_base = platform_base + timedelta(days=1)
@@ -289,24 +296,3 @@ def _rebalance_schedule_per_platform(posts: list, now: datetime, valid_times: Li
             result[original_idx] = platform_base + step * i
 
     return [dt if dt is not None else base for dt in result]
-
-
-def _normalize_content_for_platform(platform: str, content: str) -> str:
-    text = (content or "").strip()
-    if not text:
-        return text
-
-    hashtag_count = len(re.findall(r"#\\S+", text))
-    if hashtag_count < 2:
-        text = text + " #B2B #Optics"
-
-    if platform == "linkedin" and len(text) < 140:
-        text += (
-            "\n\n我们面向B2B客户提供可落地的测试验证支持，"
-            "欢迎交流你的具体应用场景与指标需求。"
-        )
-
-    if platform in {"twitter", "x"} and len(text) < 60:
-        text += " 欢迎私信交流更多细节。"
-
-    return text

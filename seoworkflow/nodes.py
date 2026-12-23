@@ -402,7 +402,6 @@ async def n9c_auto_generate_images(state: BlogState, runtime) -> BlogState:
                         "model_name": image_model,
                         "input_images": [],
                         "user_id": state.get("user_id"),
-                        "organization_id": state.get("organization_id"),
                     },
                     headers={"Authorization": f"Bearer {api_key}"},
                 )

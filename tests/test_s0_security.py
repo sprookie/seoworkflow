@@ -1,54 +1,20 @@
-"""S0 数据与凭证止血验收测试。"""
+"""S0 数据与凭证止血验收测试（环境变量由 conftest.py 统一注入）。"""
 import base64
 import hashlib
-import io
-import os
-import tempfile
-import zipfile
-
-_tmpdir = tempfile.mkdtemp(prefix="seoworkflow_s0_")
-os.environ["ALLOW_INSECURE_DEV_SECRET"] = "1"
-os.environ["POSTGRES_URI"] = ""
-os.environ["DATABASE_URL"] = f"sqlite:///{_tmpdir}/s0_test.db"
-os.environ["SECRET_KEY"] = "s0-test-secret-key-0123456789abcdef"
-os.environ.pop("INTERNAL_SERVICE_TOKEN", None)
-os.environ.pop("BACKEND_API_KEY", None)
 
 from cryptography.fernet import Fernet
-from fastapi.testclient import TestClient
 from jose import jwt
 import pytest
 
 from backend import config
 from backend.auth import create_access_token, create_refresh_token
-from backend.db.models import User
-from backend.db.session import SessionLocal
 import backend.social as social_mod
-from backend_server import app
-
-fernet_key = Fernet.generate_key().decode()
-
-
-@pytest.fixture(scope="module")
-def client():
-    with TestClient(app) as c:
-        yield c
 
 
 @pytest.fixture()
-def test_user():
-    db = SessionLocal()
-    try:
-        u = db.query(User).filter(User.username == "s0_user").first()
-        if not u:
-            from backend.auth import get_password_hash
-            u = User(username="s0_user", hashed_password=get_password_hash("pw123456"))
-            db.add(u)
-            db.commit()
-            db.refresh(u)
-        return u.id, u.username
-    finally:
-        db.close()
+def test_user(make_user):
+    u = make_user("s0")
+    return u["id"], u["username"]
 
 
 def test_refresh_token_rejected_as_access_token(client, test_user):
@@ -71,10 +37,11 @@ def test_access_token_accepted(client, test_user):
 
 def test_generate_internal_never_falls_back_to_openrouter_key(client, test_user, monkeypatch):
     uid, _ = test_user
+    # 需要一个真实存在的组织 id 字段已移除，此处测试只关心鉴权拦截
     monkeypatch.setattr(config, "INTERNAL_SERVICE_TOKEN", None)
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-openrouter-super-secret")
     monkeypatch.setenv("BACKEND_API_KEY", "legacy-back-key")
-    body = {"prompt": "a leaf", "user_id": uid, "organization_id": 1}
+    body = {"prompt": "a leaf", "user_id": uid}
     r = client.post("/generate-internal", json=body, headers={"Authorization": "Bearer sk-openrouter-super-secret"})
     assert r.status_code == 503
 

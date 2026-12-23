@@ -26,9 +26,8 @@ from backend.config import (
     S3_PRESIGN_EXPIRES_SECONDS,
     UPLOAD_DIR,
 )
-from backend.db.models import Image, Organization, User
+from backend.db.models import Image, User
 from backend.db.session import get_db
-from backend.org import get_current_org, resolve_current_org_for_user
 from seoworkflow.utils.image_gen import generate_image
 
 router = APIRouter()
@@ -68,12 +67,12 @@ def _get_s3_client():
     return _S3_CLIENT
 
 
-def _s3_key_for_upload(org_id: int, filename: str) -> str:
-    return f"org/{org_id}/upload/{filename}"
+def _s3_key_for_upload(user_id: int, filename: str) -> str:
+    return f"user/{user_id}/upload/{filename}"
 
 
-def _s3_key_for_generated(org_id: int, filename: str) -> str:
-    return f"org/{org_id}/generated/{filename}"
+def _s3_key_for_generated(user_id: int, filename: str) -> str:
+    return f"user/{user_id}/generated/{filename}"
 
 
 def _basename(p: Optional[str]) -> str:
@@ -170,8 +169,8 @@ class GenerateRequest(BaseModel):
     model_name: Optional[str] = "google/gemini-3.1-flash-image-preview"
     input_images: Optional[List[str]] = []
     aspect_ratio: Optional[str] = None
+    # 仅 /generate-internal 服务间调用允许指定 user_id；用户侧 /generate 强制忽略此字段
     user_id: Optional[int] = None
-    organization_id: Optional[int] = None
 
 
 def _if_none_match_matches(if_none_match_value: Optional[str], etag: str) -> bool:
@@ -187,7 +186,7 @@ def _cache_headers(etag: str) -> dict:
     return {
         "ETag": etag,
         "Cache-Control": "private, max-age=0, must-revalidate",
-        "Vary": "Authorization, X-Org-ID",
+        "Vary": "Authorization",
     }
 
 
@@ -195,21 +194,20 @@ def _cache_headers(etag: str) -> dict:
 async def upload_image(
     file: UploadFile = File(...),
     current_user: User = Depends(get_current_user),
-    current_org: Organization = Depends(get_current_org),
     db: Session = Depends(get_db),
 ):
     try:
-        ext = os.path.splitext(file.filename)[1]
-        if not ext:
-            ext = ".jpg"
+        ext = os.path.splitext(file.filename or "")[1].lower()
+        if ext not in {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"}:
+            raise HTTPException(status_code=400, detail="Unsupported image extension")
 
-        safe_filename = f"org_{current_org.id}_{uuid.uuid4().hex}{ext}"
+        safe_filename = f"user_{current_user.id}_{uuid.uuid4().hex}{ext}"
         abs_path = None
         filepath_value = None
 
         client = _get_s3_client()
         if client:
-            key = _s3_key_for_upload(current_org.id, safe_filename)
+            key = _s3_key_for_upload(current_user.id, safe_filename)
             content_type = file.content_type or _guess_content_type(safe_filename)
 
             def _do():
@@ -232,13 +230,14 @@ async def upload_image(
             filepath=filepath_value,
             prompt="User Upload",
             user_id=current_user.id,
-            organization_id=current_org.id,
         )
         db.add(db_img)
         db.commit()
         db.refresh(db_img)
 
         return {"filename": safe_filename, "filepath": filepath_value, "id": db_img.id}
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -247,12 +246,12 @@ async def upload_image(
 async def generate(
     request: GenerateRequest,
     current_user: User = Depends(get_current_user),
-    current_org: Organization = Depends(get_current_org),
     db: Session = Depends(get_db),
 ):
     if not API_KEY:
         raise HTTPException(status_code=500, detail="API Key not configured on server")
-    return await _generate_image_core(request, db, current_user, current_org)
+    request.user_id = None  # 忽略任何客户端伪造的 user_id
+    return await _generate_image_core(request, db, current_user)
 
 
 @router.post("/generate-internal")
@@ -273,54 +272,51 @@ async def generate_internal(
     if not API_KEY:
         raise HTTPException(status_code=500, detail="API Key not configured on server")
 
-    # Resolve real user/org from request (passed from LangGraph state)
-    if request.user_id and request.organization_id:
-        real_user = db.query(User).filter(User.id == request.user_id).first()
-        real_org = db.query(Organization).filter(Organization.id == request.organization_id).first()
-    else:
-        real_user = None
-        real_org = None
+    # 内部调用仅根据 user_id 定位用户，user_id 本身已由 INTERNAL_SERVICE_TOKEN 保护的网关传入
+    if not request.user_id:
+        raise HTTPException(status_code=400, detail="user_id is required for internal image generation")
+    real_user = db.query(User).filter(User.id == request.user_id).first()
+    if not real_user:
+        raise HTTPException(status_code=404, detail="Target user not found")
 
-    if not real_user or not real_org:
-        raise HTTPException(status_code=400, detail="user_id and organization_id are required for internal image generation")
-
-    return await _generate_image_core(request, db, real_user, real_org)
+    request.user_id = real_user.id
+    return await _generate_image_core(request, db, real_user)
 
 
 async def _generate_image_core(
     request: GenerateRequest,
     db: Session,
     current_user: User,
-    current_org: Organization,
 ):
     """Shared image generation logic for both user-facing and internal endpoints."""
     try:
         temp_inputs: list[str] = []
         valid_images: list[str] = []
+        allowed_local_roots = [os.path.abspath(UPLOAD_DIR), os.path.abspath(GENERATED_DIR)]
         for raw in (request.input_images or []):
             if not raw:
                 continue
-            if os.path.exists(raw):
-                valid_images.append(raw)
-                continue
             key = None
-            if _looks_like_s3_key(raw):
+            if _looks_like_s3_key(raw) and raw.startswith(f"user/{current_user.id}/"):
                 key = raw
             else:
                 filename = _basename(raw)
-                if filename:
-                    owned_q = db.query(Image).filter(
-                        Image.filepath.like(f"%{filename}"),
-                        (Image.organization_id == current_org.id)
-                        | ((Image.organization_id == None) & (Image.user_id == current_user.id)),
+                if filename and filename == os.path.basename(raw.replace("\\", "/")):
+                    # 仅允许当前用户 DB 中拥有的图片作为参考图
+                    owned_q = db.query(Image).filter(Image.user_id == current_user.id)
+                    row = next(
+                        (r for r in owned_q.order_by(Image.created_at.desc()).all()
+                         if _basename(r.filepath) == filename),
+                        None,
                     )
-                    row = owned_q.order_by(Image.created_at.desc()).first()
                     if row and row.filepath:
                         if _looks_like_s3_key(row.filepath):
                             key = row.filepath
-                        elif os.path.exists(row.filepath):
-                            valid_images.append(row.filepath)
-                            continue
+                        else:
+                            abs_row = os.path.abspath(row.filepath)
+                            if any(os.path.commonpath([r, abs_row]) == r for r in allowed_local_roots) and os.path.isfile(abs_row):
+                                valid_images.append(abs_row)
+                                continue
             if key and _get_s3_client():
                 local_path = await _download_s3_key_to_tempfile(key)
                 temp_inputs.append(local_path)
@@ -334,7 +330,7 @@ async def _generate_image_core(
         if model_name not in allowed_models:
             raise HTTPException(status_code=400, detail=f"Invalid model_name: {model_name}")
 
-        request_prefix = os.path.join(GENERATED_DIR, f"org{current_org.id}_gen_{uuid.uuid4().hex}")
+        request_prefix = os.path.join(GENERATED_DIR, f"user_{current_user.id}_gen_{uuid.uuid4().hex}")
         generated_files = await asyncio.to_thread(
             generate_image,
             prompt=request.prompt,
@@ -397,7 +393,7 @@ async def _generate_image_core(
             stored_path = abs_path
             if client:
                 filename = _basename(abs_path)
-                key = _s3_key_for_generated(current_org.id, filename)
+                key = _s3_key_for_generated(current_user.id, filename)
                 content_type = _guess_content_type(filename)
 
                 def _do_upload():
@@ -416,7 +412,6 @@ async def _generate_image_core(
                 filepath=stored_path,
                 prompt=request.prompt,
                 user_id=current_user.id,
-                organization_id=current_org.id,
             )
             db.add(db_img)
             out_images.append(stored_path)
@@ -439,23 +434,18 @@ def get_user_gallery(
     request: Request,
     response: Response,
     current_user: User = Depends(get_current_user),
-    current_org: Organization = Depends(get_current_org),
     db: Session = Depends(get_db),
 ):
-    q = db.query(Image).filter(
-        (Image.organization_id == current_org.id) | ((Image.organization_id == None) & (Image.user_id == current_user.id))
-    )
+    q = db.query(Image).filter(Image.user_id == current_user.id)
 
-    stats = q.with_entities(
+    count_val, max_created = q.with_entities(
         func.count(Image.id),
         func.max(Image.created_at),
     ).one()
-    count_val, max_created = stats
     etag_seed = json.dumps(
         {
             "scope": "gallery",
-            "v": 2,
-            "org_id": current_org.id,
+            "v": 3,
             "user_id": current_user.id,
             "count": int(count_val or 0),
             "max_created_at": (max_created.isoformat() if max_created else None),
@@ -471,152 +461,75 @@ def get_user_gallery(
 
     images = q.order_by(Image.created_at.desc()).all()
     response.headers.update(_cache_headers(etag))
+    local_roots = [os.path.abspath(UPLOAD_DIR), os.path.abspath(GENERATED_DIR)]
 
-    def _fn(p: Optional[str]) -> str:
-        return os.path.basename(p or "")
-
-    def _abs(p: Optional[str]) -> Optional[str]:
-        if p and os.path.exists(p):
-            return os.path.abspath(p)
-        name = _fn(p)
-        if not name:
-            return None
-        for c in (os.path.join(UPLOAD_DIR, name), os.path.join(GENERATED_DIR, name)):
-            if os.path.exists(c):
-                return os.path.abspath(c)
-        return None
-
-    def _sha256_file(p: str) -> Optional[str]:
-        try:
-            h = hashlib.sha256()
-            with open(p, "rb") as f:
-                for chunk in iter(lambda: f.read(1024 * 1024), b""):
-                    h.update(chunk)
-            return h.hexdigest()
-        except Exception:
-            return None
-
-    seen = set()
-    seen_hashes: set[str] = set()
-    seen_s3_etags: set[str] = set()
+    seen: set[str] = set()
     out: List[str] = []
-    for idx, img in enumerate(images):
-        raw_path = getattr(img, "filepath", None)
-        name = _fn(raw_path)
+    # 只返回当前用户 DB 记录拥有的图片，绝不回退扫描本地目录
+    for img in images:
+        raw_path = img.filepath or ""
+        name = _basename(raw_path)
         if not name or name in seen:
             continue
-        resolved = None
-        if raw_path and _looks_like_s3_key(raw_path):
-            resolved = raw_path
-        elif raw_path and os.path.exists(raw_path):
-            resolved = os.path.abspath(raw_path)
-        else:
-            resolved = _abs(raw_path)
-        if not resolved:
+        if _looks_like_s3_key(raw_path):
+            out.append(raw_path)
+            seen.add(name)
             continue
-        if _looks_like_s3_key(resolved):
-            if idx < 200:
-                etag = _s3_etag(resolved)
-                if etag and etag in seen_s3_etags:
-                    continue
-                if etag:
-                    seen_s3_etags.add(etag)
-        else:
-            digest = _sha256_file(resolved)
-            if digest and digest in seen_hashes:
-                continue
-            if digest:
-                seen_hashes.add(digest)
-        out.append(resolved)
-        seen.add(name)
-    if out:
-        return out
+        abs_p = os.path.abspath(raw_path)
+        if any(os.path.commonpath([root, abs_p]) == root for root in local_roots) and os.path.isfile(abs_p):
+            out.append(abs_p)
+            seen.add(name)
+    return out
 
-    fs: List[tuple[float, str]] = []
-    for d in (UPLOAD_DIR, GENERATED_DIR):
-        if not os.path.isdir(d):
-            continue
-        for e in os.scandir(d):
-            if not e.is_file():
-                continue
-            try:
-                m = e.stat().st_mtime
-            except Exception:
-                m = 0.0
-            fs.append((m, os.path.abspath(e.path)))
-    fs.sort(key=lambda x: x[0], reverse=True)
-    seen2 = set()
-    seen2_hashes: set[str] = set()
-    out2: List[str] = []
-    for _, p in fs:
-        n = _fn(p)
-        if n and n not in seen2:
-            digest = _sha256_file(p)
-            if digest and digest in seen2_hashes:
-                continue
-            out2.append(p)
-            seen2.add(n)
-            if digest:
-                seen2_hashes.add(digest)
-    return out2
+
+def _owned_image_rows_by_basename(db: Session, user_id: int, filename: str) -> list[Image]:
+    candidates = db.query(Image).filter(Image.user_id == user_id, Image.filepath.like(f"%{filename}")).all()
+    return [r for r in candidates if _basename(r.filepath) == filename]
+
+
+def _safe_local_image_path(path: str) -> Optional[str]:
+    abs_p = os.path.abspath(path)
+    for root in (os.path.abspath(UPLOAD_DIR), os.path.abspath(GENERATED_DIR)):
+        if os.path.commonpath([root, abs_p]) == root and os.path.isfile(abs_p):
+            return abs_p
+    return None
 
 
 @router.delete("/delete")
 def delete_image(
     filename: str,
     current_user: User = Depends(get_current_user),
-    current_org: Organization = Depends(get_current_org),
     db: Session = Depends(get_db),
 ):
-    if not filename:
-        raise HTTPException(status_code=400, detail="Missing filename")
-    if ".." in filename or "/" in filename or "\\" in filename or filename.startswith("."):
+    if not filename or ".." in filename or "/" in filename or "\\" in filename or filename.startswith("."):
         raise HTTPException(status_code=400, detail="Invalid filename")
 
-    owned_q = db.query(Image).filter(
-        Image.filepath.like(f"%{filename}"),
-        (Image.organization_id == current_org.id) | ((Image.organization_id == None) & (Image.user_id == current_user.id)),
-    )
-    rows = owned_q.all()
-
-    allowed_paths = [
-        os.path.abspath(os.path.join(UPLOAD_DIR, filename)),
-        os.path.abspath(os.path.join(GENERATED_DIR, filename)),
-    ]
-    file_exists = any(os.path.exists(p) for p in allowed_paths)
-
-    if not rows and not file_exists:
+    rows = _owned_image_rows_by_basename(db, current_user.id, filename)
+    if not rows:
         raise HTTPException(status_code=404, detail="Image not found")
 
-    if not rows:
-        legacy_ok = (
-            filename.startswith(f"org_{current_org.id}_")
-            or filename.startswith(f"org{current_org.id}_gen")
-            or filename.startswith(f"user_{current_user.id}_")
-            or filename.startswith(f"u{current_user.id}_")
-            or filename.startswith("generated_img_")
-        )
-        if not legacy_ok:
-            raise HTTPException(status_code=403, detail="Not authorized to delete this image")
-
     deleted_files = 0
-    for p in allowed_paths:
-        if os.path.exists(p):
-            try:
-                os.remove(p)
-                deleted_files += 1
-            except Exception as e:
-                raise HTTPException(status_code=500, detail=f"Failed to delete file: {e}")
+    client = _get_s3_client()
+    keys: set[str] = set()
+    local_paths: set[str] = set()
+    for r in rows:
+        fp = r.filepath or ""
+        if _looks_like_s3_key(fp):
+            keys.add(fp)
+        else:
+            lp = _safe_local_image_path(fp)
+            if lp:
+                local_paths.add(lp)
+
+    for lp in local_paths:
+        try:
+            os.remove(lp)
+            deleted_files += 1
+        except OSError as e:
+            raise HTTPException(status_code=500, detail=f"Failed to delete file: {e}")
 
     deleted_s3 = 0
-    client = _get_s3_client()
-    if client and rows:
-        keys: set[str] = set()
-        for r in rows:
-            fp = getattr(r, "filepath", None) or ""
-            if fp and _looks_like_s3_key(fp) and _basename(fp) == filename:
-                keys.add(fp)
-
+    if client:
         for key in keys:
             try:
                 client.delete_object(Bucket=S3_BUCKET, Key=key)
@@ -624,18 +537,15 @@ def delete_image(
             except Exception as e:
                 raise HTTPException(status_code=500, detail=f"Failed to delete S3 object: {e}")
 
-    deleted_records = 0
     for r in rows:
         db.delete(r)
-        deleted_records += 1
-    if deleted_records:
-        db.commit()
+    db.commit()
 
     return {
         "status": "deleted",
         "deleted_files": deleted_files,
         "deleted_s3": deleted_s3,
-        "deleted_records": deleted_records,
+        "deleted_records": len(rows),
     }
 
 
@@ -644,58 +554,20 @@ async def get_image(
     filename: str,
     request: Request,
     authorization: Optional[str] = Header(None),
-    x_org_id: Optional[str] = Header(None, alias="X-Org-ID"),
     db: Session = Depends(get_db),
 ):
     current_user = await get_current_user_from_cookie_or_header(request=request, authorization=authorization, db=db)
-    current_org = resolve_current_org_for_user(db, current_user, x_org_id)
 
-    if ".." in filename or filename.startswith("/") or filename.startswith("\\"):
+    if not filename or ".." in filename or "/" in filename or "\\" in filename:
         raise HTTPException(status_code=400, detail="Invalid filename")
 
-    user_image = (
-        db.query(Image)
-        .filter(
-            Image.filepath.like(f"%{filename}"),
-            (Image.organization_id == current_org.id) | ((Image.organization_id == None) & (Image.user_id == current_user.id)),
-        )
-        .first()
-    )
+    rows = _owned_image_rows_by_basename(db, current_user.id, filename)
+    for user_image in rows:
+        fp = user_image.filepath
+        if fp and _looks_like_s3_key(fp):
+            return RedirectResponse(url=_presign_get_url(fp), status_code=302)
+        safe_p = _safe_local_image_path(fp or "")
+        if safe_p:
+            return FileResponse(safe_p)
 
-    is_owner = False
-    if user_image:
-        is_owner = True
-    else:
-        if filename.startswith(f"org_{current_org.id}_") or filename.startswith(f"org{current_org.id}_gen"):
-            is_owner = True
-        if filename.startswith(f"user_{current_user.id}_") or filename.startswith(f"u{current_user.id}_"):
-            is_owner = True
-        elif filename.startswith("generated_img_"):
-            is_owner = True
-
-    if not is_owner:
-        raise HTTPException(status_code=403, detail="Access denied: You do not own this image")
-
-    if user_image and getattr(user_image, "filepath", None):
-        fp = getattr(user_image, "filepath")
-        if fp and _looks_like_s3_key(fp) and _basename(fp) == filename:
-            url = _presign_get_url(fp)
-            return RedirectResponse(url=url, status_code=302)
-        if fp and os.path.exists(fp):
-            return FileResponse(fp)
-
-    possible_paths = [
-        os.path.join(UPLOAD_DIR, filename),
-        os.path.join(GENERATED_DIR, filename),
-    ]
-
-    final_path = None
-    for p in possible_paths:
-        if os.path.exists(p):
-            final_path = p
-            break
-
-    if not final_path:
-        raise HTTPException(status_code=404, detail="Image not found")
-
-    return FileResponse(final_path)
+    raise HTTPException(status_code=404, detail="Image not found")
